@@ -6,9 +6,10 @@
 
 import axios from '@nextcloud/axios'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { k4net } from '../components/CallView/shared/k4peer.js'
 import store from '../store/index.js'
 import * as calllog from './calllog.js'
-import Signaling, { K4_CALL_LEAVE_DELETE_TIMEOUT_MS, K4_CALL_LEAVE_JOIN_WAIT_MS, K4_CALL_RECONNECT_MS, K4_FAST_RECONNECT_MS, K4_OPEN_TIMEOUT_MS, K4_RESUME_WINDOW_MS, k4ReconnectCap } from './signaling.js'
+import Signaling, { K4_CALL_LEAVE_DELETE_TIMEOUT_MS, K4_CALL_LEAVE_JOIN_WAIT_MS, K4_CALL_RECONNECT_MS, K4_FAST_RECONNECT_MS, K4_OPEN_TIMEOUT_MS, K4_RESUME_HELLO_TIMEOUT_MS, K4_RESUME_WINDOW_MS, k4ReconnectCap } from './signaling.js'
 
 describe('Standalone signaling: переподключение в окне resume', () => {
 	let fake
@@ -501,4 +502,77 @@ describe('leaving during automatic call rejoin', () => {
 		expect(remove).toHaveBeenCalledOnce()
 		expect(signaling.currentCallToken).toBe('different-call')
 	})
+})
+
+test('a stalled resume hello retries the same session and keeps the call marked down until hello succeeds', async () => {
+	vi.useFakeTimers()
+	vi.stubGlobal('WebSocket', class {
+		readyState = 0
+		close = vi.fn()
+		send = vi.fn()
+	})
+	const previousSigDown = k4net.sigDown
+	k4net.sigDown = true
+	try {
+		const signaling = Object.assign(Object.create(Signaling.Standalone.prototype), {
+			initialReconnectIntervalMs: 1000,
+			maxReconnectIntervalMs: 16000,
+			reconnectIntervalMs: 1000,
+			signalingConnectionError: null,
+			signalingConnectionWarning: null,
+			signalingConnectionTimeout: null,
+			settings: { token: 'tok', helloAuthParams: {} },
+			url: 'wss://x/spreed',
+			currentRoomToken: 'tok',
+			currentCallToken: 'tok',
+			nextcloudSessionId: 'room-session',
+			sessionId: 'guest-session',
+			resumeId: 'guest-resume',
+			_trigger: vi.fn(),
+			joinRoom: vi.fn(),
+			_getBackendUrl: () => 'https://example.invalid/backend',
+			hasFeature: () => true,
+		})
+		const open = (socket) => {
+			socket.readyState = 1
+			socket.onopen({})
+			return JSON.parse(socket.send.mock.calls.at(-1)[0])
+		}
+
+		signaling.connect()
+		const stalled = signaling.socket
+		const hello = open(stalled)
+		expect(hello.hello.resumeid).toBe('guest-resume')
+		expect(k4net.sigDown).toBe(true)
+
+		await vi.advanceTimersByTimeAsync(K4_RESUME_HELLO_TIMEOUT_MS)
+		expect(stalled.close).toHaveBeenCalledOnce()
+		expect(stalled.onmessage).toBe(null)
+		await vi.advanceTimersByTimeAsync(K4_FAST_RECONNECT_MS)
+		const retry = signaling.socket
+		expect(retry).not.toBe(stalled)
+		const retryHello = open(retry)
+		expect(retryHello.hello.resumeid).toBe('guest-resume')
+		expect(k4net.sigDown).toBe(true)
+
+		retry.onmessage({ data: JSON.stringify({
+			id: retryHello.id,
+			type: 'hello',
+			hello: {
+				sessionid: 'guest-session',
+				resumeid: 'guest-resume',
+				server: { features: ['audio-video-permissions', 'incall-all', 'switchto', 'federation'] },
+			},
+		}) })
+
+		expect(k4net.sigDown).toBe(false)
+		expect(signaling.getSessionId()).toBe('guest-session')
+		expect(signaling.joinRoom).not.toHaveBeenCalled()
+		expect(retry.close).not.toHaveBeenCalled()
+	} finally {
+		vi.clearAllTimers()
+		vi.unstubAllGlobals()
+		vi.useRealTimers()
+		k4net.sigDown = previousSigDown
+	}
 })
