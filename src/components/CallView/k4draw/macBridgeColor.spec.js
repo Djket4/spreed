@@ -46,7 +46,7 @@ describe('macBridge: selected pen color', () => {
 		expect(stateMessages().at(-1).color).toBe('#6cc4ff')
 
 		bridge.state.col = ''
-		bridge.onDraw({ t: 'show', show: bridge.show })
+		bridge.onDraw({ t: 'color', show: bridge.show })
 		expect(stateMessages().at(-1).color).toBe('#ff9a66')
 
 		bridge.onDraw({ t: 'add', show: bridge.show, mark: { key: 'me/1', by: 'me', tool: 'marker', col: '#6cc4ff', pts: [], ts: [] } })

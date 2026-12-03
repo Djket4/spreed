@@ -565,6 +565,7 @@ function stop(m) {
 export function setColor(c) {
 	state.col = PALETTE.includes(c) ? c : ''
 	lsSet('col', state.col)
+	emit({ t: 'color', show: myShow() })
 }
 
 /**

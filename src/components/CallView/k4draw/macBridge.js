@@ -121,6 +121,9 @@ function onEv(ev) {
 	if (!s || s !== show()) {
 		return
 	}
+	if (ev.t === 'color') {
+		return send({ t: 'state', live: true, undo: undoN(s), color: myColor(s) })
+	}
 	const m = ev.mark
 	if (['add', 'upd', 'pts', 'end'].includes(ev.t)) {
 		send(ser(s, m))
