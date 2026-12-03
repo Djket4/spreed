@@ -1814,7 +1814,16 @@ export function watchCall() {
 	let n = 0
 	views++
 	const room = useTokenStore().token
-	room !== gdRoom && (state.gd = true) && (gdOk = '') // запрет гостям — только в своей комнате (NAS_CLOUD#110 В6)
+	if (room !== gdRoom) {
+		// Смена комнаты может смонтировать новый CallView до отложенного leaveBoard старой.
+		// Сбрасываем локальную доску здесь, не отправляя старый ключ в сигналинг новой комнаты.
+		if (isBoard(myK)) {
+			dropMine()
+		}
+		state.board && boardGone(state.board)
+		Object.assign(state, { board: null, bg: null, gd: true })
+		gdOk = ''
+	}
 	gdRoom = room
 	const seen = setInterval(() => {
 		const n = humans().length
