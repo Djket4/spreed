@@ -406,6 +406,13 @@ function rekey() {
 	if (s) {
 		shows.delete(old)
 		s.k = myK
+		// Ключ и владелец меняются вместе: иначе локальная доска остаётся привязана к прежней сессии.
+		const previousPresenter = s.presenter
+		if (old.startsWith(previousPresenter + ':')) {
+			s.presenter = sid
+			state.big === previousPresenter && (state.big = sid)
+			state.board === previousPresenter && (state.board = sid)
+		}
 		shows.set(myK, s)
 	}
 	Object.keys(state.keys).forEach((p) => state.keys[p] === old && (state.keys[p] = myK))
