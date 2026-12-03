@@ -18,7 +18,7 @@ vi.mock('../../../utils/webrtc/index.js', () => ({
 	k4drawSignaling: () => sig,
 }))
 
-import { endShow, openBoard, requestCloseBoard, sendSnap, setAutoSnap, startShow, state, strokeEnd, strokeStart } from './useDrawing.js'
+import { endShow, openBoard, requestCloseBoard, sendSnap, setAutoSnap, startShow, state, strokeEnd, strokePoint, strokeStart } from './useDrawing.js'
 
 function draw() {
 	const show = window.__k4draw.shows.get(state.keys.me)
@@ -145,5 +145,51 @@ describe('автосохранение рисунка (NAS_CLOUD#114)', () => {
 		await requestCloseBoard()
 		expect(snapNow).toHaveBeenCalledTimes(1)
 		expect(state.board).toBe(null)
+	})
+})
+
+describe('длинный жест указки (NAS_CLOUD#110 В7)', () => {
+	beforeEach(() => {
+		vi.useFakeTimers()
+		sig.doSend.mockClear()
+		startShow()
+	})
+	afterEach(async () => {
+		vi.useRealTimers()
+		state.mode = false
+		await endShow()
+	})
+
+	it('оставляет последние 2000 точек указки, не меняя лимит маркера', () => {
+		const show = window.__k4draw.shows.get(state.keys.me)
+		const laser = strokeStart(show, 'laser', [0, 0])
+		for (let i = 1; i <= 2050; i++) {
+			strokePoint(show, laser, [i / 3000, i / 3000])
+		}
+		expect(laser.pts).toHaveLength(2000)
+		expect(laser.pts.at(-1)).toEqual([0.6833, 0.6833])
+
+		const marker = strokeStart(show, 'marker', [0, 0])
+		for (let i = 1; i <= 2050; i++) {
+			strokePoint(show, marker, [i / 3000, i / 3000])
+		}
+		expect(marker.pts).toHaveLength(2000)
+		expect(marker.pts.at(-1)).toEqual([0.6663, 0.6663])
+	})
+
+	it('передаёт обновления за пределом 2000 точек одного удержания', async () => {
+		const show = window.__k4draw.shows.get(state.keys.me)
+		const laser = strokeStart(show, 'laser', [0, 0])
+		for (let batch = 0; batch < 33; batch++) {
+			for (let i = 0; i < 64; i++) {
+				const point = (batch * 64 + i + 1) / 3000
+				strokePoint(show, laser, [point, point])
+			}
+			await vi.advanceTimersByTimeAsync(33)
+		}
+		const packets = sig.doSend.mock.calls.map(([request]) => request.message.data)
+		const sentPoints = packets.filter((packet) => packet.op === 'p').reduce((total, packet) => total + packet.pts.length / 2, 0)
+		expect(sentPoints).toBeGreaterThan(2000)
+		expect(packets.filter((packet) => packet.op === 'p').every((packet) => packet.pts.length <= 128)).toBe(true)
 	})
 })
