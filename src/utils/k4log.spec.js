@@ -82,4 +82,66 @@ describe('k4log', () => {
 		vi.useRealTimers()
 		expect(_k4buf().map((e) => e.k)).toEqual(['a'])
 	})
+
+	it('отправляет все 301 событие последовательными запросами по 300', async () => {
+		vi.useFakeTimers()
+		startK4Log('abcd')
+		_k4buf().length = 0
+		for (let i = 0; i < 301; i++) {
+			k4log('e', i)
+		}
+
+		await vi.advanceTimersByTimeAsync(4000)
+		expect(axios.post.mock.calls[0][1].ev.map(({ d }) => d)).toEqual(Array.from({ length: 300 }, (_, i) => i))
+		expect(_k4buf().map(({ d }) => d)).toEqual([300])
+
+		await vi.advanceTimersByTimeAsync(4000)
+		expect(axios.post.mock.calls[1][1].ev.map(({ d }) => d)).toEqual([300])
+		expect(_k4buf()).toHaveLength(0)
+		vi.useRealTimers()
+	})
+
+	it('закрытие отправляет 500 событий и stop последним, не смешивая комнаты', async () => {
+		const rejectPosts = []
+		axios.post.mockImplementation(() => new Promise((resolve, reject) => rejectPosts.push(reject)))
+		startK4Log('abcd')
+		_k4buf().length = 0
+		for (let i = 0; i < 500; i++) {
+			k4log('e', i)
+		}
+
+		stopK4Log()
+
+		expect(axios.post).toHaveBeenCalledTimes(2)
+		expect(axios.post.mock.calls[0][1].ev.map(({ d }) => d)).toEqual(Array.from({ length: 300 }, (_, i) => i))
+		expect(axios.post.mock.calls[1][1].ev).toHaveLength(201)
+		expect(axios.post.mock.calls[1][1].ev.slice(0, -1).map(({ d }) => d)).toEqual(Array.from({ length: 200 }, (_, i) => i + 300))
+		expect(axios.post.mock.calls[1][1].ev.at(-1).k).toBe('stop')
+		expect(_k4buf()).toHaveLength(0)
+
+		startK4Log('efgh')
+		rejectPosts.forEach((reject) => reject(new Error('net')))
+		await Promise.resolve()
+		expect(_k4buf().map(({ k }) => k)).toEqual(['start'])
+	})
+
+	it('повтор после обрыва не теряет порядок 500 событий', async () => {
+		vi.useFakeTimers()
+		startK4Log('abcd')
+		_k4buf().length = 0
+		for (let i = 0; i < 500; i++) {
+			k4log('e', i)
+		}
+		axios.post.mockImplementationOnce(() => Promise.reject(new Error('net')))
+
+		await vi.advanceTimersByTimeAsync(4000)
+		expect(_k4buf().map(({ d }) => d)).toEqual(Array.from({ length: 500 }, (_, i) => i))
+		await vi.advanceTimersByTimeAsync(4000)
+		await vi.advanceTimersByTimeAsync(4000)
+
+		expect(axios.post.mock.calls[1][1].ev.map(({ d }) => d)).toEqual(Array.from({ length: 300 }, (_, i) => i))
+		expect(axios.post.mock.calls[2][1].ev.map(({ d }) => d)).toEqual(Array.from({ length: 200 }, (_, i) => i + 300))
+		expect(_k4buf()).toHaveLength(0)
+		vi.useRealTimers()
+	})
 })
