@@ -18,7 +18,7 @@ vi.mock('../../../utils/webrtc/index.js', () => ({
 	k4drawSignaling: () => sig,
 }))
 
-import { endShow, openBoard, requestCloseBoard, sendSnap, setAutoSnap, startShow, state, strokeEnd, strokePoint, strokeStart } from './useDrawing.js'
+import { endShow, myShow, onDraw, openBoard, requestCloseBoard, sendSnap, setAutoSnap, setColor, startShow, state, strokeEnd, strokePoint, strokeStart, PALETTE } from './useDrawing.js'
 
 function draw() {
 	const show = window.__k4draw.shows.get(state.keys.me)
@@ -145,6 +145,21 @@ describe('автосохранение рисунка (NAS_CLOUD#114)', () => {
 		await requestCloseBoard()
 		expect(snapNow).toHaveBeenCalledTimes(1)
 		expect(state.board).toBe(null)
+	})
+})
+
+describe('pen color changes', () => {
+	afterEach(async () => {
+		state.board && await requestCloseBoard()
+	})
+
+	it('emits the active show so connected bridges can refresh their color state', () => {
+		openBoard(1.5)
+		const listener = vi.fn()
+		const off = onDraw(listener)
+		setColor(PALETTE[2])
+		expect(listener).toHaveBeenCalledWith({ t: 'color', show: myShow() })
+		off()
 	})
 })
 
