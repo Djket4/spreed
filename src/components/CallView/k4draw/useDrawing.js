@@ -978,7 +978,35 @@ function apply(d, from) {
 					if (txt ? (num(r.x) === null || num(r.y) === null || typeof r.text !== 'string' || !r.text.trim() || r.text.length > MAX_TEXT || !TSIZE.includes(r.size)) : !okPts(r.pts, MAX_PTS_STROKE)) {
 						return
 					}
-					const m = addMark(show, r.author, r.id, r.tool, 0)
+					let m = show.marks.get(r.author + '/' + r.id)
+					if (m) {
+						// Live `s/p` may beat the joiner's `r`. Merge the snapshot's missing tail,
+						// but keep a newer live tail if packet delivery put it ahead of this snapshot.
+						if (m.tool !== r.tool || txt) {
+							return
+						}
+						const pts = pairs(r.pts)
+						const prefix = (a, b) => a.length <= b.length && a.every((p, i) => p[0] === b[i][0] && p[1] === b[i][1])
+						if (prefix(m.pts, pts)) {
+							let changed = m.pts.length !== pts.length
+							if (changed) {
+								m.pts = pts
+							}
+							if (Array.isArray(r.pr) && r.pr.length === pts.length && r.tool === 'marker') {
+								const pr = r.pr.map((v) => num(v) ?? 0.5)
+								changed ||= !m.pr || pr.some((v, i) => m.pr[i] !== v)
+								m.pr = pr
+							} else if (changed) {
+								delete m.pr
+							}
+							changed && emit({ t: 'pts', show, mark: m })
+						}
+						if (!m.done) {
+							r.u === 1 ? idle(show, m, r.author) : endMark(show, m)
+						}
+						return
+					}
+					m = addMark(show, r.author, r.id, r.tool, 0)
 					if (!m) {
 						return
 					}
