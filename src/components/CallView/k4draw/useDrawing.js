@@ -362,10 +362,14 @@ function enqueue(data) {
 		if (i >= 0) {
 			if (data.op === 'p') {
 				const room = MAX_PTS_STROKE * 2 - queue[i].pts.length
-				let pts = room > 0 ? queue[i].pts.concat(data.pts.slice(0, room)) : queue[i].pts
-				const pr = queue[i].pr && data.pr && room > 0 ? queue[i].pr.concat(data.pr.slice(0, room / 2)) : undefined
-				// при переполнении у arrow/frame важен конец: последняя пара заменяется актуальной (marker: хвост отбрасывается)
 				const tool = shows.get(data.k)?.marks.get(me() + '/' + data.id)?.tool
+				let pts = room > 0 ? queue[i].pts.concat(data.pts.slice(0, room)) : queue[i].pts
+				let pr = queue[i].pr && data.pr && room > 0 ? queue[i].pr.concat(data.pr.slice(0, room / 2)) : undefined
+				if (tool === 'laser' && data.pts.length > room) {
+					pts = queue[i].pts.concat(data.pts).slice(-MAX_PTS_STROKE * 2)
+					pr = undefined
+				}
+				// при переполнении у arrow/frame важен конец: последняя пара заменяется актуальной (marker: хвост отбрасывается)
 				if ((tool === 'arrow' || tool === 'frame') && data.pts.length > Math.max(room, 0) && data.pts.length >= 2) {
 					pts = pts.slice(0, -2).concat(data.pts.slice(-2))
 				}
@@ -842,7 +846,12 @@ function apply(d, from) {
 					}
 				}
 				if (m.pts.length + P.length > MAX_PTS_STROKE) {
-					return
+					if (m.tool !== 'laser') {
+						return
+					}
+					const excess = m.pts.length + P.length - MAX_PTS_STROKE
+					m.pts.splice(0, excess)
+					m.ts.splice(0, excess)
 				}
 				// нажим пера (необязательный `pr`, 0..1 на точку): толщина линии
 				const pr = Array.isArray(d.pr) && d.pr.length === P.length && (m.tool === 'marker' || m.tool === 'fade') ? d.pr.map((v) => num(v) ?? 0.5) : null
