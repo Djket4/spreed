@@ -90,7 +90,7 @@ function ser(s, m) {
 	return o
 }
 
-const myColor = (s) => (s ? PALETTE[s.cols[myId()] ?? hash(String(identity(myId()).key || 'Гость')) % PALETTE.length] : null)
+const myColor = (s) => (s ? state.col || PALETTE[s.cols[myId()] ?? hash(String(identity(myId()).key || 'Гость')) % PALETTE.length] : null)
 const undoN = (s) => (s ? s.hist.filter((k) => s.marks.has(k) && !s.marks.get(k).fading).length : 0)
 
 /** Состояние, размер кадра и все пометки заново (подключение, новый показ). */
