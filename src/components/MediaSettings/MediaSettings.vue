@@ -248,7 +248,11 @@
 						@click="closeModalAndApplySettings">
 						{{ isDeviceCheck ? t('spreed', 'Save') : t('spreed', 'Apply settings') }}
 					</NcButton>
-					<NcButton v-if="isPhone && isBeforeJoinCall && k7MobileDevices" class="k7-back-entry" @click="k7MobileDevices = false">
+					<NcButton
+						v-if="isPhone && isBeforeJoinCall && k7MobileDevices"
+						class="k7-back-entry"
+						variant="primary"
+						@click="k7MobileDevices = false">
 						Готово
 					</NcButton>
 					<!-- Join call -->
@@ -854,6 +858,10 @@ export default {
 		},
 
 		handleDialogClose() {
+			if (this.isPhone && this.isBeforeJoinCall && this.k7MobileDevices) {
+				this.k7MobileDevices = false
+				return
+			}
 			if (this.isBeforeJoinCall && this.isVoiceRoom && !this.isGuest) {
 				this.$router?.push({ name: 'root' })
 			}
@@ -882,9 +890,6 @@ export default {
 		},
 
 		k7TouchEnd(e) {
-			if (e.target.closest?.('.device-wheel, .device-wheel-shade')) {
-				return
-			}
 			const p = e.changedTouches[0]
 			const s = this.k7Touch
 			this.k7Touch = null
@@ -1357,6 +1362,6 @@ export default {
 	:root:root:root body .k7-mobile-devices .media-settings__content--mobile { gap: 12px !important; overflow-y: auto; }
 	:root:root:root body .k7-mobile-devices .media-settings__preview { flex: 0 0 145px !important; width: 145px !important; min-height: 145px; }
 	:root:root:root body .k7-mobile-devices .media-settings__toggles { display: none; }
-	:root:root:root body .k7-mobile-devices .k7-back-entry { width: 100%; min-height: 44px; margin-top: 12px; border-radius: 22px; }
+	:root:root:root body .k7-mobile-devices .k7-back-entry.button-vue { width: 100%; min-height: 48px; margin-top: 12px; border-radius: 24px !important; border: 0 !important; background: var(--k7-grad) !important; color: white !important; }
 }
 </style>

@@ -820,6 +820,12 @@ function eraseAt(p) {
  *
  */
 function cancelCur() {
+	if (cur?.moved && cur.own) {
+		cur.own.g.removeAttribute('transform')
+		if (cur.own.chip) {
+			cur.own.chip.style.transform = cur.chipTransform || ''
+		}
+	}
 	const s = show()
 	// показ уже забыт (доску закрыли посреди штриха): без проверки — TypeError, и onBeforeUnmount не доходит до leave()
 	if (cur?.m && s) {
@@ -906,7 +912,7 @@ function onDown(e) {
 	}
 	const own = ownText(p[0] * W, p[1] * H)
 	if (state.tool === 'text' || (own && tap && t0 - tap < 450)) {
-		cur = { txt: true, p, own }
+		cur = { txt: true, p, own, mobile: mobileBoardText(), moved: false }
 		return
 	}
 	if (state.tool === 'eraser') {
@@ -1007,6 +1013,23 @@ function onMove(e) {
 	for (const ev of (evs.length ? evs : [e])) {
 		const p = nrm(ev)
 		if (cur.txt) {
+			if (cur.mobile && cur.own) {
+				const dx = (p[0] - cur.p[0]) * W
+				const dy = (p[1] - cur.p[1]) * H
+				if (cur.moved || Math.hypot(dx, dy) >= 8) {
+					cur.moved = true
+					const b = cur.own.bb
+					cur.dx = Math.max(-b[0], Math.min(W - b[0] - b[2], dx))
+					cur.dy = Math.max(-b[1], Math.min(H - b[1] - b[3], dy))
+					cur.own.g.setAttribute('transform', `translate(${cur.dx},${cur.dy})`)
+					if (cur.own.chip) {
+						if (cur.chipTransform === undefined) {
+							cur.chipTransform = cur.own.chip.style.transform
+						}
+						cur.own.chip.style.transform = `${cur.chipTransform} translate(${cur.dx}px,${cur.dy}px)`
+					}
+				}
+			}
 			break
 		}
 		if (cur.mv) {
@@ -1055,7 +1078,16 @@ function onUp(e) {
 	}
 	c.m && (c.m.pred = null)
 	if (c.txt) {
-		if (e.type !== 'pointercancel' && !multi) {
+		if (c.moved) {
+			c.own.g.removeAttribute('transform')
+			if (c.own.chip) {
+				c.own.chip.style.transform = c.chipTransform || ''
+			}
+			if (e.type !== 'pointercancel' && !multi && canDraw() && show()) {
+				const m = c.own.m
+				textPut(show(), { id: m.id, x: (c.own.bb[0] + c.dx) / W, y: (c.own.bb[1] + c.dy) / H, size: m.size, text: m.text })
+			}
+		} else if (e.type !== 'pointercancel' && !multi) {
 			openEdit(c.p, c.own)
 		}
 		return
@@ -1094,6 +1126,8 @@ function onUp(e) {
 	strokeEnd(s, m)
 }
 
+const mobileBoardText = () => props.board && window.matchMedia('(max-width: 512px) and (orientation: portrait)').matches
+
 const inBox = (b, x, y, g) => x > b[0] - g && x < b[0] + b[2] + g && y > b[1] - g && y < b[1] + b[3] + g
 /**
  * Свой текст под точкой.
@@ -1117,6 +1151,10 @@ function ownText(x, y) {
  * @param v view правимого текста или null
  */
 function openEdit(p, v) {
+	if (mobileBoardText()) {
+		openMobileEdit(p, v)
+		return
+	}
 	const c = v ? v.c : myColor()
 	const box = document.createElement('div')
 	box.className = 'k4-tedit'
@@ -1155,7 +1193,7 @@ function openEdit(p, v) {
 	}
 	inp.addEventListener('input', E.fit)
 	inp.addEventListener('keydown', (ev) => {
-		if (ev.key === 'Enter') {
+		if (ev.key === 'Enter' && !ev.isComposing) {
 			ev.preventDefault()
 			finishEdit()
 		} else if (ev.key === 'Escape') {
@@ -1198,10 +1236,56 @@ function openEdit(p, v) {
 	setTimeout(kbFit, 700)
 }
 
+/**
+ * Отдельная строка над клавиатурой для портретной доски iPhone.
+ *
+ * @param p
+ * @param v
+ */
+function openMobileEdit(p, v) {
+	const box = document.createElement('div')
+	box.className = 'k4-mobile-tedit'
+	const inp = document.createElement('input')
+	inp.type = 'text'
+	inp.maxLength = 200
+	inp.placeholder = 'Текст'
+	inp.enterKeyHint = 'done'
+	inp.setAttribute('aria-label', 'Текст пометки')
+	inp.value = v?.m.text || ''
+	const cancel = document.createElement('button')
+	cancel.type = 'button'
+	cancel.textContent = 'Отмена'
+	const accept = document.createElement('button')
+	accept.type = 'button'
+	accept.textContent = 'Готово'
+	box.append(cancel, inp, accept)
+	document.body.append(box)
+	document.body.classList.add('k4-text-editing')
+	const E = edit = { box, inp, v, mobile: true, x: v ? v.bb[0] : p[0] * W, y: v ? v.bb[1] : p[1] * H, fit: () => {} }
+	if (v) {
+		state.tsz = v.m.size
+		v.g.style.opacity = 0
+		v.chip && (v.chip.style.opacity = 0)
+	}
+	cancel.addEventListener('click', () => finishEdit(true))
+	accept.addEventListener('click', () => finishEdit())
+	inp.addEventListener('keydown', (ev) => {
+		if (ev.key === 'Enter' && !ev.isComposing) {
+			ev.preventDefault()
+			finishEdit()
+		}
+		if (ev.key === 'Escape') {
+			finishEdit(true)
+		}
+	})
+	kbFit()
+	inp.focus({ preventScroll: true })
+}
+
 /** Подогнать размер и положение поля под текст, кегль и границы кадра. */
 function fitEdit() {
 	const E = edit
-	if (!E) {
+	if (!E || E.mobile) {
 		return
 	}
 	const [fs, py] = SZ[state.tsz]
@@ -1225,20 +1309,33 @@ function finishEdit(cancel = false) {
 		return
 	}
 	edit = null
-	const bw = E.box.offsetWidth
-	const bh = E.box.offsetHeight
+	let bw = E.box.offsetWidth
+	let bh = E.box.offsetHeight
+	if (E.mobile) {
+		const [fs, py] = SZ[state.tsz]
+		const canvas = document.createElement('canvas')
+		const ctx = canvas.getContext('2d')
+		if (ctx) {
+			ctx.font = `700 ${fs}px ${getComputedStyle(E.box).fontFamily}`
+		}
+		bw = Math.min(W, (ctx?.measureText(E.inp.value).width || 0) + 24)
+		bh = Math.round(fs * 1.25 + py * 2)
+		document.body.classList.remove('k4-text-editing')
+	}
 	const x = Math.max(0, Math.min(W - bw, E.x)) / W // подгонка внутрь кадра по рамке автора, в нормированных координатах
 	const y = Math.max(0, Math.min(H - bh, E.y)) / H
 	const text = E.inp.value
 	E.box.remove()
-	kbReset()
+	if (!E.mobile) {
+		kbReset()
+	}
 	const v = E.v
 	if (v) {
 		v.g.style.opacity = ''
 		v.chip && (v.chip.style.opacity = '')
 	}
 	const s = show()
-	if (cancel || !s) {
+	if (cancel || !s || !canDraw()) {
 		return
 	}
 	textPut(s, { id: v?.m.id, x, y, size: state.tsz, text })
@@ -1249,6 +1346,10 @@ function kbFit() {
 	const E = edit
 	const vv = window.visualViewport
 	const sc = root.value?.parentElement
+	if (E?.mobile) {
+		E.box.style.top = `${(vv ? vv.offsetTop + vv.height : window.innerHeight) - 54}px`
+		return
+	}
 	if (!E || !vv || !sc) {
 		return
 	}
@@ -1297,6 +1398,7 @@ watch(() => props.video, (nv, ov) => {
 onMounted(() => {
 	window.visualViewport?.addEventListener('resize', kbFit)
 	window.visualViewport?.addEventListener('scroll', kbFit)
+	window.visualViewport?.addEventListener('scroll', kbFit)
 	const i = ink.value
 	i.addEventListener('pointerdown', onDown)
 	i.addEventListener('pointermove', onMove)
@@ -1318,6 +1420,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
 	window.visualViewport?.removeEventListener('resize', kbFit)
+	window.visualViewport?.removeEventListener('scroll', kbFit)
 	window.visualViewport?.removeEventListener('scroll', kbFit)
 	window.removeEventListener('touchstart', onTouch, { capture: true })
 	for (const t of ['touchend', 'touchcancel']) {
@@ -1382,6 +1485,13 @@ onBeforeUnmount(() => {
 	.ring circle { fill: none; stroke: #1d1819; stroke-width: 2.4; stroke-dasharray: 1 1; stroke-linecap: round; }
 	.ring .bg { stroke-opacity: .22; }
 	.ring .fg { animation: k4-ttl var(--ttl) linear forwards; }
+}
+.k4-mobile-tedit {
+	position: fixed; left: 12px; right: 12px; height: 54px; z-index: 9999; display: flex; align-items: center; gap: 6px; padding: 5px; box-sizing: border-box;
+	background: #fff; color: #241e23; border-radius: 20px; box-shadow: 0 4px 20px #0001;
+	input { flex: 1; min-width: 0; height: 44px; margin: 0; padding: 0 10px; font-size: 16px; color: #241e23; background: #f4efe9; border: 0; border-radius: 15px; }
+	button { flex: none; height: 44px; margin: 0; padding: 0 8px; border: 0; color: #63268d; background: transparent; border-radius: 22px; }
+	button:last-child { background: var(--k7-grad, #763ab0) !important; color: white; }
 }
 .k4-tedit {
 	position: absolute; left: 0; top: 0; display: flex; align-items: center; height: calc(var(--fs, 21px) * 1.25 + var(--py, 6px) * 2); border-radius: 999px; pointer-events: auto; z-index: 6;

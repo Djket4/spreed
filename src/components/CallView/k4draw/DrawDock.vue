@@ -34,8 +34,20 @@
 				<symbol id="k4i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" /></symbol>
 				<symbol id="k4i-camera" viewBox="0 0 24 24"><path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h1.8l1.4-2h4.6l1.4 2h1.8A2.5 2.5 0 0 1 20 8.5v8A2.5 2.5 0 0 1 17.5 19h-11A2.5 2.5 0 0 1 4 16.5z" /><circle cx="12" cy="12.5" r="3.4" /></symbol>
 				<symbol id="k4i-more" viewBox="0 0 24 24"><circle cx="5.5" cy="12" r="1.2" /><circle cx="12" cy="12" r="1.2" /><circle cx="18.5" cy="12" r="1.2" /></symbol>
+				<symbol id="k4i-file" viewBox="0 0 24 24"><rect
+					x="3"
+					y="4"
+					width="18"
+					height="16"
+					rx="2" /><circle cx="8" cy="9" r="1.5" /><path d="M4 18l5-5 3 3 3-4 5 6" /></symbol>
 				<symbol id="k4i-trash" viewBox="0 0 24 24"><path d="M5 7h14M10 7V4.5h4V7M7 7l1 13h8l1-13" /></symbol>
 			</svg>
+
+			<div
+				v-if="board && (pal || clearMenu)"
+				class="k4-board-dismiss"
+				:style="boardBounds"
+				@pointerdown.stop.prevent="pal = false; clearMenu = false" />
 
 			<!-- ket4tec (владелец 11.11): линия указки гаснет через 3,5 с, выбора нет (useDrawing state.ft) -->
 			<div
@@ -130,14 +142,6 @@
 					accept="image/png,image/jpeg,application/pdf"
 					hidden
 					@change="putFile">
-				<button
-					v-for="b in TOOLS.filter((tool) => ['frame', 'text'].includes(tool.id))"
-					:key="b.id"
-					class="k4-phone-extra"
-					type="button"
-					@click="pick(b.id); more = false">
-					{{ b.label }}
-				</button>
 				<button type="button" @click="clearMine(); more = false">
 					Стереть своё
 				</button>
@@ -157,6 +161,79 @@
 				</button>
 			</div>
 
+			<div v-if="clearMenu" class="k4-clear-menu">
+				<div v-if="!clearConfirm" class="k4-clear-actions">
+					<button type="button" @click="clearConfirm = 'mine'">
+						Стереть своё
+					</button>
+					<button v-if="canClear" type="button" @click="clearConfirm = 'all'">
+						Стереть всё у всех
+					</button>
+					<button v-if="mod" type="button" @click="setGuestsDraw(!state.gd)">
+						Гости рисуют: {{ state.gd ? 'да' : 'нет' }}
+					</button>
+				</div>
+				<div v-else class="k4-clear-actions">
+					<span>{{ clearConfirm === 'all' ? 'Стереть всё у всех?' : 'Стереть своё?' }}</span>
+					<button type="button" @click="clearConfirm = ''">
+						Отмена
+					</button>
+					<button type="button" @click="confirmClear">
+						Стереть
+					</button>
+				</div>
+			</div>
+			<nav v-if="board" class="k4-phone-ribbon" aria-label="Инструменты доски">
+				<div class="k4-ribbon-scroll">
+					<button
+						v-for="b in phoneTools"
+						:key="b.id"
+						class="k4-ribbon-button"
+						:class="{ sel: state.tool === b.id }"
+						type="button"
+						:aria-label="b.label"
+						:aria-pressed="state.tool === b.id"
+						@click="pick(b.id)">
+						<svg class="k4-ico"><use :href="'#k4i-' + b.id" /></svg>
+					</button>
+					<button
+						v-if="canPutFile"
+						class="k4-ribbon-button"
+						type="button"
+						aria-label="Файл на доску"
+						:disabled="fileBusy"
+						@click="pal = false; clearMenu = false; fileInput.click()">
+						<svg class="k4-ico"><use href="#k4i-file" /></svg>
+					</button>
+					<button
+						class="k4-ribbon-button"
+						type="button"
+						aria-label="Очистить доску"
+						:aria-expanded="clearMenu"
+						@click="clearMenu = !clearMenu; clearConfirm = ''; pal = false">
+						<svg class="k4-ico"><use href="#k4i-trash" /></svg>
+					</button>
+				</div>
+				<div class="k4-ribbon-fixed">
+					<button
+						class="k4-ribbon-button k4-dot"
+						type="button"
+						aria-label="Цвет и толщина"
+						:aria-expanded="pal"
+						@click="pal = !pal; clearMenu = false">
+						<i :style="{ background: meColor() }" />
+					</button>
+					<button
+						class="k4-ribbon-button"
+						type="button"
+						aria-label="Отменить"
+						:disabled="!state.undo"
+						@click="pal = false; clearMenu = false; undo()">
+						<svg class="k4-ico"><use href="#k4i-undo" /></svg>
+					</button>
+				</div>
+			</nav>
+
 			<nav ref="dock" class="k4-dock">
 				<div class="k4-tools">
 					<i class="k4-sp" :style="{ '--px': px + 'px' }" />
@@ -165,7 +242,7 @@
 						:key="b.id"
 						:ref="(el) => (btns[b.id] = el)"
 						class="k4-tb"
-						:class="{ sel: state.tool === b.id, 'k4-phone-extra': ['frame', 'text'].includes(b.id) }"
+						:class="{ sel: state.tool === b.id }"
 						type="button"
 						:aria-label="b.label"
 						:title="b.label"
@@ -191,7 +268,7 @@
 					</button>
 					<button
 						ref="snapBtn"
-						class="k4-tb k4-tb--snap k4-phone-board-action"
+						class="k4-tb k4-tb--snap"
 						type="button"
 						aria-label="Снимок"
 						:title="board ? 'Снимок доски в Файлы, к записи звонка' : 'Снимок: кадр показа с пометками в Файлы, к записи звонка'"
@@ -210,7 +287,7 @@
 					</button>
 					<hr>
 					<button
-						class="k4-tb k4-tb--close k4-phone-board-action"
+						class="k4-tb k4-tb--close"
 						type="button"
 						:aria-label="closeLabel"
 						:title="closeLabel"
@@ -242,7 +319,23 @@ const TOOLS = [
 	{ id: 'eraser', label: 'Ластик', sub: 'ластик · только свои' },
 ]
 
+const phoneTools = ['marker', 'arrow', 'frame', 'text', 'laser', 'eraser'].map((id) => TOOLS.find((tool) => tool.id === id))
 const TL = [0, 3, 10]
+const clearMenu = ref(false)
+const clearConfirm = ref('')
+const boardBounds = reactive({})
+/**
+ * Clear only the scope selected in the confirmation.
+ */
+function confirmClear() {
+	if (clearConfirm.value === 'all' && canClear.value) {
+		clearAll()
+	} else if (clearConfirm.value === 'mine') {
+		clearMine()
+	}
+	clearMenu.value = false
+	clearConfirm.value = ''
+}
 const pal = ref(false) // поповер цвета и толщины
 const more = ref(false) // меню «Ещё»
 const meColor = () => myColor()
@@ -318,6 +411,11 @@ function placeScene() {
 	// у доски в портрете квадраты под листом (DrawBoard) — док так же между листом и квадратами
 	const phoneBoard = board.value && window.innerWidth <= 512 && window.innerWidth < window.innerHeight
 	const surface = phoneBoard && document.querySelector('.k4-board > .k4-layer')?.getBoundingClientRect()
+	if (surface) {
+		Object.assign(boardBounds, { left: surface.left + 'px', top: surface.top + 'px', width: surface.width + 'px', height: surface.height + 'px' })
+	}
+	const vv = window.visualViewport
+	scene['--k4-keyboard-top'] = vv ? (vv.offsetTop + vv.height) + 'px' : '100vh'
 	const sel = !board.value ? '#call-container .videos-wrapper--stripe' : (window.innerWidth < window.innerHeight ? '.k4-board--strip > .k4-strip' : '')
 	const st = sel && document.querySelector(sel)?.getBoundingClientRect()
 	scene['--k4-db'] = surface?.height ? Math.max(parseFloat(scene['--k4-sb']), window.innerHeight - surface.bottom - 76) + 'px' : st?.height ? Math.max(0, window.innerHeight - st.top) + 'px' : scene['--k4-sb']
@@ -330,7 +428,7 @@ let sceneRO = null
 function place() {
 	const b = btns[state.tool]
 	if (b) {
-		px.value = b.offsetWidth ? b.offsetLeft : dock.value.querySelector('.k4-tb[aria-label="Ещё"]').offsetLeft
+		px.value = b.offsetLeft
 	}
 }
 
@@ -340,6 +438,7 @@ function place() {
  */
 function pick(id) {
 	pal.value = false
+	clearMenu.value = false
 	state.tool = id
 	nextTick(place)
 }
@@ -367,6 +466,8 @@ window.addEventListener('keydown', onKey, true)
 onBeforeUnmount(() => {
 	window.removeEventListener('keydown', onKey, true)
 	window.removeEventListener('resize', placeScene)
+	window.visualViewport?.removeEventListener('resize', placeScene)
+	window.visualViewport?.removeEventListener('scroll', placeScene)
 	sceneRO?.disconnect()
 })
 
@@ -374,6 +475,8 @@ onMounted(() => {
 	place()
 	placeScene()
 	window.addEventListener('resize', placeScene)
+	window.visualViewport?.addEventListener('resize', placeScene)
+	window.visualViewport?.addEventListener('scroll', placeScene)
 	sceneRO = new ResizeObserver(placeScene)
 	;[document.getElementById('call-container'), document.querySelector('.top-bar'), document.querySelector('#call-container > .bottom-bar'), document.querySelector('#call-container .grid-main-wrapper'), document.querySelector('.k4-board > .k4-layer')].forEach((n) => n && sceneRO.observe(n))
 	requestAnimationFrame(placeScene) // ket4tec (NAS_CLOUD#196): полоса сдвинулась вниз под строку дока — пересчёт после раскладки
@@ -418,14 +521,35 @@ onMounted(() => {
 // .leave-call-actions--split). Она торчит прямо под крестиком дока, а её меню открывается поверх дока: промах по крестику
 // и повторное касание того же места = «Завершить звонок для всех». Пока док на экране, стрелку прячем; «Покинуть» остаётся.
 // ket4tec (NAS_CLOUD#196): строка под док между показом и полосой камер — показ ужимается, плитки док не перекрывает
-.k4-more .k4-phone-extra { display: none !important; }
+.k4-phone-ribbon, .k4-clear-menu, .k4-board-dismiss { display: none; }
 @media (max-width: 512px) and (orientation: portrait) {
-	body:has(.k4-board) .k4-more .k4-phone-extra { display: revert !important; }
-	body:has(.k4-board) .k4-dock .k4-phone-extra, body:has(.k4-board) .k4-dock .k4-phone-board-action { display: none !important; }
-	body:has(.k4-board) .k4-dock { left: 16px; right: 16px; width: calc(100% - 32px); background: var(--k7-bg2, #fff); --k4-fg2: var(--k7-fg, #241f23); }
-	body:has(.k4-board) .k4-dockwrap .k4-dock .k4-tb { width: min(44px, 13%); height: 44px; }
-	body:has(.k4-board) .k4-dockwrap .k4-dock .k4-sp { width: min(44px, 13%); height: 44px; top: 6px; }
+	body:has(.k4-board) :is(.k4-dock, .k4-more.open) { display: none; }
+	body:has(.k4-board) .k4-phone-ribbon { position: absolute; display: flex; left: 16px; right: 16px; bottom: calc(var(--k4-db, var(--k4-sb, 0px)) + 8px); height: 56px; box-sizing: border-box; padding: 6px; border-radius: 28px; background: #fff; box-shadow: 0 3px 14px #0002; pointer-events: auto; }
+	body:has(.k4-board) .k4-ribbon-scroll { display: flex; touch-action: pan-x; gap: 0; scroll-snap-type: x proximity; flex: 1 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; }
+	body:has(.k4-board) .k4-ribbon-scroll::-webkit-scrollbar { display: none; }
+	body:has(.k4-board) .k4-ribbon-fixed { display: flex; gap: 0; flex: none; border-left: 1px solid #e5e0e5; }
+	body:has(.k4-board) .k4-ribbon-button { display: grid; place-items: center; flex: 0 0 44px; width: 44px; height: 44px; margin: 0 !important; scroll-snap-align: start; box-sizing: border-box; border-radius: 50%; color: #514a52; }
+	body:has(.k4-board) .k4-ribbon-button.sel { background: var(--k4-grad) !important; color: #fff; }
+	body:has(.k4-board) .k4-ribbon-button:disabled { opacity: .35; }
+	body:has(.k4-board) .k4-ribbon-button.k4-dot i { width: 20px; height: 20px; border-radius: 50%; }
+	body:has(.k4-board) .k4-board-dismiss { display: block; position: fixed; pointer-events: auto; touch-action: none; }
+	body:has(.k4-board) .k4-clear-menu { display: block; position: absolute; left: 50%; bottom: calc(var(--k4-db, var(--k4-sb, 0px)) + 72px); transform: translateX(-50%); background: #fff; color: #29232b; border-radius: 18px; box-shadow: 0 6px 24px #0003; pointer-events: auto; padding: 6px; }
+	body:has(.k4-board) .k4-clear-actions { display: flex; flex-direction: column; min-width: 200px; }
+	body:has(.k4-board) .k4-clear-actions button, body:has(.k4-board) .k4-clear-actions span { min-height: 44px; padding: 10px 12px; text-align: left; }
+	body:has(.k4-board) .k4-style, body:has(.k4-board) .k4-fsel { box-sizing: border-box; background: #fff; color: #29232b; box-shadow: 0 6px 24px #0003; }
+	body:has(.k4-board) .k4-seg { min-width: 0; box-sizing: border-box; background: #eeeaf0; }
+	body:has(.k4-board) .k4-seg button { color: #514a52; }
+	body:has(.k4-board) .k4-seg button[aria-pressed=true] { color: #fff; }
+	body.k4-text-editing:has(.k4-board) :is(.k4-phone-ribbon, #call-container > .bottom-bar) { visibility: hidden; }
+	body:not(.k4-text-editing):has(.k4-board) .k4-fsel { display: none; }
+	body:has(.k4-board) .k4-style { width: min(358px, calc(100vw - 32px)); bottom: calc(var(--k4-db, var(--k4-sb, 0px)) + 72px); }
+	body:has(.k4-board) .k4-style .k4-sw { width: min(32px, calc((100vw - 96px) / 9)); height: min(32px, calc((100vw - 96px) / 9)); margin: 0 !important; }
+	body:has(.k4-board) .k4-style .k4-wsz { height: 42px; }
+	body:has(.k4-board) .k4-fsel .k4-seg button { font-size: clamp(11px, 3.25vw, 13px); }
+	body:has(.k4-board) .k4-fsel { max-width: calc(100vw - 32px); box-sizing: border-box; }
+	body.k4-text-editing:has(.k4-board) .k4-fsel { position: fixed; top: calc(var(--k4-keyboard-top, 100vh) - 108px); bottom: auto; }
 }
+
 body:has(.k4-dockwrap) #call-container:not(:has(.k4-board)) .videos-wrapper--stripe { margin-block-start: 72px; }
 body:has(.k4-dockwrap) #call-container .leave-call-actions--split > div.action-item { visibility: hidden !important; pointer-events: none !important; }
 // ket4tec (NAS_CLOUD#109 п.10): на телефоне боковая панель во весь экран — док не должен лежать поверх неё
