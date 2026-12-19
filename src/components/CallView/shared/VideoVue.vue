@@ -670,6 +670,7 @@ export default {
 	},
 
 	beforeUnmount() {
+		this._detachVideoSource()
 		if (this.resizeObserver) {
 			this.resizeObserver.disconnect()
 		}
@@ -695,7 +696,19 @@ export default {
 			this.$emit('clickVideo', event)
 		},
 
+		_detachVideoSource() {
+			if (this._videoSource) {
+				this._videoSource.removeEventListener('addtrack', this._videoTracksChanged)
+				this._videoSource.removeEventListener('removetrack', this._videoTracksChanged)
+				this._videoSource = null
+			}
+		},
+
 		_setStream(stream) {
+			if (stream === this._videoSource) {
+				return
+			}
+			this._detachVideoSource()
 			if (!stream) {
 				// Do not clear the srcObject of the video element, just leave
 				// the previous stream as a frozen image.
@@ -709,8 +722,23 @@ export default {
 			// element until the video track starts to play; an audio element is
 			// thus needed to play audio when the remote peer starts with the
 			// camera available but disabled.
+			this._videoSource = stream
+			this._videoTracksChanged = (event) => {
+				if (event.track.kind === 'video') {
+					this._attachVideoTracks()
+				}
+			}
+			stream.addEventListener('addtrack', this._videoTracksChanged)
+			stream.addEventListener('removetrack', this._videoTracksChanged)
+			this._attachVideoTracks()
+		},
+
+		_attachVideoTracks() {
+			// В WebKit смешанный поток ждёт первого звука при выключенном микрофоне.
+			// Плитке даём только видео. Модель продолжает играть звук из исходного потока.
+			const stream = new MediaStream(this._videoSource.getVideoTracks())
 			// ket4tec (NAS_CLOUD#159): другой поток на той же плитке - старый кадр держится, пока новый не дал первый
-			if (this.$refs.video.srcObject && this.$refs.video.srcObject !== stream) {
+			if (this.$refs.video.srcObject) {
 				this.fade.swap(() => this.$refs.video)
 			}
 			attachMediaStream(stream, this.$refs.video)
