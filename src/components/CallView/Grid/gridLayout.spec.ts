@@ -7,13 +7,9 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, test } from 'vitest'
 import {
-	computeSquareLayout as k4Square,
-	phoneBarOverlaps,
-	phoneBarWidth,
 	computePhoneLayout,
 	computeRowDistribution,
 	computeSquareLayout,
-	PHONE_LANDSCAPE_MIN_SIDE,
 	computeTilePlacements,
 	getHalfColumnCount,
 	getHalfColumnMinWidth,
@@ -21,7 +17,11 @@ import {
 	getMinTileHeight,
 	getMinTileWidth,
 	GRID_GAP,
+	computeSquareLayout as k4Square,
 	MIN_TILE_SIDE,
+	PHONE_LANDSCAPE_MIN_SIDE,
+	phoneBarOverlaps,
+	phoneBarWidth,
 	STRIPE_HEIGHT,
 	TARGET_ASPECT_RATIO,
 	TILE_COLUMN_SPAN,
@@ -73,6 +73,16 @@ describe('gridLayout', () => {
 		])('two participants in a %ix%i area have two %ipx squares', (gridWidth, gridHeight, side) => {
 			expect(computePhoneLayout({ gridWidth, gridHeight, total: 2 }))
 				.toEqual({ columns: 1, rows: 2, side, tileHeight: side })
+		})
+
+		test('three tiles use two centered rows of equal squares on a portrait phone', () => {
+			const layout = computePhoneLayout({ gridWidth: 370, gridHeight: 700, total: 3 })
+			expect(layout).toEqual({ columns: 2, rows: 2, side: 179, tileHeight: 179 })
+			expect(computeTilePlacements({ totalTiles: 3, rows: layout.rows, columns: layout.columns })).toEqual([
+				{ row: 1, column: 1 },
+				{ row: 1, column: 3 },
+				{ row: 2, column: 2 },
+			])
 		})
 
 		test('six tiles fill the height of the area', () => {
@@ -384,9 +394,18 @@ describe('big tile of the speaker view', () => {
 describe('phoneBarOverlaps / phoneBarWidth', () => {
 	// [gridWidth, gridHeight, total, сдвиг, ширина плашки]
 	test.each([
-		[766, 378, 2, true, 160], [766, 378, 3, false, 160], [766, 378, 4, false, 160], [766, 378, 5, false, 99], [766, 378, 6, false, 99],
-		[766, 378, 7, true, 160], [766, 378, 9, false, 160],
-		[582, 266, 2, true, 160], [582, 266, 3, false, 160], [582, 266, 6, false, 91], [582, 266, 8, true, 160], [582, 266, 9, false, 160],
+		[766, 378, 2, true, 160],
+		[766, 378, 3, false, 160],
+		[766, 378, 4, false, 160],
+		[766, 378, 5, false, 99],
+		[766, 378, 6, false, 99],
+		[766, 378, 7, true, 160],
+		[766, 378, 9, false, 160],
+		[582, 266, 2, true, 160],
+		[582, 266, 3, false, 160],
+		[582, 266, 6, false, 91],
+		[582, 266, 8, true, 160],
+		[582, 266, 9, false, 160],
 	])('%ix%i N=%i -> shift %s, bar %ipx', (gridWidth, gridHeight, total, shift, width) => {
 		const layout = k4Square({ gridWidth, gridHeight, total, minSide: 60 })
 		expect(phoneBarOverlaps({ gridWidth, gridHeight, total, layout })).toBe(shift)

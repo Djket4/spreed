@@ -20,9 +20,13 @@ const props = withDefaults(defineProps<{
 	devices: MediaDeviceInfoWithFallbackLabel[]
 	deviceId?: string | null
 	enabled?: boolean
+	compact?: boolean
+	muted?: boolean
 }>(), {
 	deviceId: undefined,
 	enabled: true,
+	compact: false,
+	muted: false,
 })
 
 const emit = defineEmits<{
@@ -43,11 +47,39 @@ const deviceOptions = computed<NcSelectOption[]>(() => {
 	return [...kindDevices, { id: null, label: t('spreed', 'None') }]
 })
 const deviceTitle = computed(() => props.kind === 'videoinput' ? 'Камера' : props.kind === 'audioinput' ? 'Микрофон' : 'Динамик')
+const compactDeviceLabel = computed(() => {
+	if (!deviceOptionsAvailable.value && props.kind !== 'audiooutput') {
+		return 'Недоступно'
+	}
+	if (props.muted && props.kind !== 'audiooutput') {
+		return props.kind === 'audioinput' ? 'Выключен' : 'Выключена'
+	}
+	const label = (deviceSelectedOption.value?.label || '').replace(/^по умолчанию\s*[–—-]\s*/i, '')
+	if (/^(по умолчанию|default)$/i.test(label)) {
+		return props.kind === 'audiooutput' ? 'Динамик' : 'Авто'
+	}
+	if (props.kind === 'videoinput') {
+		if (/телеобъектив|telephoto/i.test(label)) {
+			return 'Телекамера'
+		}
+		if (/передн|front/i.test(label)) {
+			return 'Передняя'
+		}
+		if (/задн|основн|back|rear/i.test(label)) {
+			return 'Задняя'
+		}
+		return label || 'Камера'
+	}
+	if (props.kind === 'audioinput') {
+		return /iphone/i.test(label) ? 'iPhone' : label || 'Микрофон'
+	}
+	return /динамик/i.test(label) ? 'Динамик' : label || 'Динамик'
+})
 
 // Native options carry stable ids, including null for a disabled microphone/camera.
 // Reordering the refreshed list while the picker is open must not select a different device.
 const nativeDevice = computed({
-	get: () => props.deviceId,
+	get: () => props.compact && props.muted ? null : props.deviceId,
 	set: (id: string | null) => updateDeviceId(id),
 })
 const deviceOptionsAvailable = computed(() => deviceOptions.value.length > 1)
@@ -93,7 +125,7 @@ function updateDeviceId(deviceId: NcSelectOption['id']) {
 	// The deviceSelectedOption may be the same as before yet a change
 	// could be triggered if media permissions are granted, which would
 	// update the label.
-	if (deviceId === props.deviceId) {
+	if (deviceId === props.deviceId && !(props.compact && props.muted && deviceId !== null)) {
 		return
 	}
 
@@ -114,15 +146,20 @@ function updateDeviceId(deviceId: NcSelectOption['id']) {
 </script>
 
 <template>
-	<div class="media-devices-selector">
+	<div class="media-devices-selector" :class="{ 'k7-compact-picker': props.compact }">
 		<component
 			:is="deviceIcon"
+			v-if="!props.compact"
 			class="media-devices-selector__icon"
 			:size="20" />
 
-		<label class="media-devices-selector__mobile">
-			<span>{{ deviceSelectedOption?.label || deviceSelectorPlaceholder }}</span>
-			<span aria-hidden="true">⌄</span>
+		<label :class="props.compact ? 'k7-compact-picker__label' : 'media-devices-selector__mobile'">
+			<template v-if="props.compact">
+				<span class="k7-compact-picker__title">{{ kind === 'audiooutput' ? 'Звук' : deviceTitle }}</span>
+				<span class="k7-compact-picker__value">{{ compactDeviceLabel }}</span>
+			</template>
+			<span v-else>{{ deviceSelectedOption?.label || deviceSelectorPlaceholder }}</span>
+			<span :class="{ 'k7-compact-picker__chevron': props.compact }" aria-hidden="true">⌄</span>
 			<select
 				v-model="nativeDevice"
 				:aria-label="deviceTitle"
@@ -133,19 +170,21 @@ function updateDeviceId(deviceId: NcSelectOption['id']) {
 				</option>
 			</select>
 		</label>
-		<NcSelect
-			v-model="deviceSelectedOption"
-			:inputId="`device-selector-${props.kind}`"
-			:options="deviceOptions"
-			label="label"
-			:aria-label-combobox="t('spreed', 'Select a device')"
-			:clearable="false"
-			:searchable="false"
-			:placeholder="deviceSelectorPlaceholder"
-			:disabled="!enabled || !deviceOptionsAvailable"
-			@open="$emit('refresh')" />
+		<template v-if="!props.compact">
+			<NcSelect
+				v-model="deviceSelectedOption"
+				:inputId="`device-selector-${props.kind}`"
+				:options="deviceOptions"
+				label="label"
+				:aria-label-combobox="t('spreed', 'Select a device')"
+				:clearable="false"
+				:searchable="false"
+				:placeholder="deviceSelectorPlaceholder"
+				:disabled="!enabled || !deviceOptionsAvailable"
+				@open="$emit('refresh')" />
 
-		<slot name="extraAction" />
+			<slot name="extraAction" />
+		</template>
 	</div>
 </template>
 
@@ -177,6 +216,18 @@ function updateDeviceId(deviceId: NcSelectOption['id']) {
 }
 
 .media-devices-selector__mobile { display: none; }
+.k7-compact-picker {
+	display: block;
+	width: 100%;
+	min-width: 0;
+	margin: 0;
+	&__label { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; min-height: 44px; align-content: center; gap: 1px 3px; width: 100%; min-width: 0; overflow: hidden; color: var(--k7-fg); }
+	&__title { grid-column: 1; font-size: 12px; line-height: 14px; opacity: .7; }
+	&__value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; line-height: 20px; font-weight: 600; }
+	&__chevron { grid-column: 2; grid-row: 1 / 3; align-self: center; line-height: 20px; }
+	&__label:has(select:disabled) &__chevron { visibility: hidden; }
+	select { position: absolute; inset: 0; width: 100%; height: 100%; max-height: none; margin: 0; opacity: 0; font-size: 16px; }
+}
 @media (max-width: 500px), (max-height: 500px) and (orientation: landscape) and (pointer: coarse) {
 	.media-devices-selector :deep(.v-select.select) { display: none !important; }
 	.media-devices-selector__mobile {

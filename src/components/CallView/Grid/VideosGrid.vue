@@ -192,6 +192,7 @@ import {
 	getHalfColumnCount,
 	GRID_GAP,
 	PHONE_BAR_WIDTH,
+	PHONE_GRID_GAP,
 	PHONE_MAX_TILES,
 	TARGET_ASPECT_RATIO,
 	TILE_COLUMN_SPAN,
@@ -318,6 +319,7 @@ export default {
 		const k4Phone = computed(() => k4PhonePortrait.value || k4PhoneLand.value)
 		const phoneGrid = computed(() => k4Phone.value && !props.isStripe && !devMode.value)
 
+		const phonePortrait = computed(() => phoneGrid.value && k4PhonePortrait.value)
 		const gridDimensions = useGridDimensions({
 			wrapper: gridWrapper,
 			grid,
@@ -327,7 +329,7 @@ export default {
 			// на телефоне сетка не больше шести мест: остальные уходят в «+N»
 			videoCount: computed(() => (phoneGrid.value ? Math.min(cappedVideosCount.value, PHONE_MAX_TILES - 1) : cappedVideosCount.value)),
 			stripeOpen,
-			phonePortrait: computed(() => phoneGrid.value && k4PhonePortrait.value),
+			phonePortrait,
 			phoneLandscape: computed(() => phoneGrid.value && !k4PhonePortrait.value),
 		})
 
@@ -423,6 +425,7 @@ export default {
 			callViewStore,
 			sidebarStore: useSidebarStore(), // ket4tec (NAS_CLOUD#195)
 			k4Phone,
+			phonePortrait,
 			gridWrapper,
 			grid,
 			stripeOpen,
@@ -514,8 +517,10 @@ export default {
 			if (this.isStripe || !this.side) {
 				return undefined
 			}
+			const gap = this.phonePortrait && this.totalTiles === 3 ? PHONE_GRID_GAP : GRID_GAP
 			return {
-				gridTemplateColumns: `repeat(${getHalfColumnCount(this.columns)}, ${(this.side - GRID_GAP) / 2}px)`,
+				gridTemplateColumns: `repeat(${getHalfColumnCount(this.columns)}, ${(this.side - gap) / 2}px)`,
+				...(gap !== GRID_GAP ? { '--grid-gap': `${gap}px` } : {}),
 				gridTemplateRows: `repeat(${this.rows}, ${this.tileHeight || this.side}px)`,
 				justifyContent: 'center',
 				alignContent: 'center',

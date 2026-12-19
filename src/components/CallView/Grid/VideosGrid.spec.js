@@ -8,9 +8,8 @@ import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { reactive } from 'vue'
 import { createStore } from 'vuex'
-import storeConfig from '../../../store/storeConfig.js'
 import VideosGrid from './VideosGrid.vue'
-
+import storeConfig from '../../../store/storeConfig.js'
 
 // ket4tec (NAS_CLOUD#159): телефон вертикально, 7+ участников - 4 собеседника без страниц
 describe('VideosGrid.vue: телефон', () => {
@@ -52,9 +51,22 @@ describe('VideosGrid.vue: телефон', () => {
 		expect(wrapper.find('.k4-more-tile').text()).toBe('+4')
 	})
 
+	test('три участника получают одинаковые квадратные плитки и слой по стороне квадрата', async () => {
+		wrapper = mountGrid(reactive([person(), person()]))
+		Object.defineProperties(wrapper.get('.grid').element, {
+			clientWidth: { value: 370 },
+			clientHeight: { value: 488 },
+		})
+		wrapper.vm.recompute()
+		await flushPromises()
+		expect(wrapper.vm.gridStyle['--grid-gap']).toBe('12px')
+		expect(wrapper.vm.gridStyle.gridTemplateRows).toBe('repeat(2, 179px)')
+		expect(wrapper.emitted('tileSize').at(-1)).toEqual([179])
+	})
+
 	// NAS_CLOUD#375: в портретной сетке высота плитки меняется при той же ширине.
 	test('передаёт высоту портретной плитки для выбора слоя simulcast', async () => {
-		wrapper = mountGrid(reactive([person(), person()]))
+		wrapper = mountGrid(reactive([person(), person(), person()]))
 		const grid = wrapper.get('.grid').element
 		let height = 488
 		Object.defineProperties(grid, {

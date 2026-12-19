@@ -224,6 +224,7 @@ export const MIN_TILE_SIDE = 150
 export const PHONE_LANDSCAPE_MIN_SIDE = 60
 // Больше шести (с собой) - 4 собеседника, «Вы» и «+N» (NAS_CLOUD#195 п.3)
 export const PHONE_MAX_TILES = 6
+export const PHONE_GRID_GAP = 12
 
 /**
  *
@@ -289,8 +290,8 @@ export function computeSquareLayout({ gridWidth, gridHeight, total, minSide = MI
 export const PHONE_MAX_TILE_RATIO = 4 / 3
 
 /**
- * ket4tec (NAS_CLOUD#159, #533): iPhone вертикально, «Классика». Две камеры — квадраты в столбик.
- * Одна плитка занимает всю ширину, 3-4 - 2x2, 5-6 - 2x3.
+ * ket4tec (NAS_CLOUD#159, #533): iPhone вертикально, «Классика». Две и три камеры — квадраты.
+ * Одна плитка занимает всю ширину, 3-4 — 2×2, 5-6 — 2×3.
  *
  * @param root0
  * @param root0.gridWidth
@@ -305,9 +306,10 @@ export function computePhoneLayout({ gridWidth, gridHeight, total }: {
 	const need = Math.min(Math.max(total, 1), PHONE_MAX_TILES)
 	const columns = need <= 2 ? 1 : 2
 	const rows = Math.ceil(need / columns)
-	const side = Math.floor((gridWidth - GRID_GAP * (columns - 1)) / columns)
-	const fill = Math.floor((gridHeight - GRID_GAP * (rows - 1)) / rows)
-	if (need === 2) {
+	const gap = need === 3 ? PHONE_GRID_GAP : GRID_GAP
+	const side = Math.floor((gridWidth - gap * (columns - 1)) / columns)
+	const fill = Math.floor((gridHeight - gap * (rows - 1)) / rows)
+	if (need === 2 || need === 3) {
 		const squareSide = Math.min(side, fill)
 		return { columns, rows, side: squareSide, tileHeight: squareSide }
 	}
