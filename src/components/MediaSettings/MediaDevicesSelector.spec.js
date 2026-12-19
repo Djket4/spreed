@@ -18,6 +18,34 @@ function setup(props = {}) {
 }
 
 describe('Mobile device picker', () => {
+	test('compact mode exposes only the labeled native picker and keeps full camera names', async () => {
+		const wrapper = setup({ compact: true })
+		expect(wrapper.classes()).toContain('k7-compact-picker')
+		expect(wrapper.findComponent({ name: 'NcSelect' }).exists()).toBe(false)
+		expect(wrapper.find('.media-devices-selector__icon').exists()).toBe(false)
+		expect(wrapper.find('select').attributes('aria-label')).toBe('Камера')
+		expect(wrapper.text()).toContain('Камера')
+		expect(wrapper.text()).toContain('Передняя')
+		expect(wrapper.findAll('option').map((option) => option.text())).toEqual([
+			'Передняя сверхширокоугольная камера',
+			'Камера с задним телеобъективом',
+			'None',
+		])
+		await wrapper.find('select').setValue('rear')
+		expect(wrapper.emitted('update:deviceId')).toEqual([['rear']])
+	})
+
+	test('compact muted microphone and camera remain selectable and use null for disabled', async () => {
+		const mic = setup({ kind: 'audioinput', devices: [{ kind: 'audioinput', deviceId: 'mic', label: 'Microphone - iPhone' }], deviceId: 'mic', compact: true, muted: true })
+		expect(mic.text()).toContain('Выключен')
+		expect(mic.get('select').element.disabled).toBe(false)
+		const cameraPicker = setup({ compact: true, muted: true })
+		expect(cameraPicker.text()).toContain('Выключена')
+		expect(cameraPicker.get('select').element.selectedIndex).toBe(2)
+		await cameraPicker.get('select').setValue('front')
+		expect(cameraPicker.emitted('update:deviceId')).toEqual([['front']])
+	})
+
 	test('uses a native select without a second dialog and keeps the selected id across refreshes', async () => {
 		const wrapper = setup()
 		const select = wrapper.get('select')

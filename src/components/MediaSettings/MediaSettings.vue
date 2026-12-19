@@ -12,12 +12,12 @@
 		:noClose="hideCloseButton"
 		:closeOnClickOutside="isDialog && !hideCloseButton"
 		@close="handleDialogClose">
-		<div class="media-settings" :class="{ 'k7-mobile-entry': isPhone && isBeforeJoinCall && !k7MobileDevices, 'k7-mobile-devices': isPhone && (k7MobileDevices || isInCall) }">
+		<div class="media-settings" :class="{ 'k7-phone-setup': phoneSetup, 'k7-mobile-entry': phoneSetup && isBeforeJoinCall, 'k7-mobile-devices': phoneSetup && isInCall }">
 			<h2
 				v-if="isDialog"
 				:id="dialogHeaderId"
 				class="media-settings__title nc-dialog-alike-header">
-				{{ isPhone ? (isBeforeJoinCall && !k7MobileDevices ? conversation.displayName : 'Устройства') : t('spreed', 'Check devices') }}
+				{{ isPhone ? (phoneSetup && conversation?.displayName ? conversation.displayName : 'Устройства') : t('spreed', 'Check devices') }}
 			</h2>
 			<!-- Recording warning. ket4tec (NAS_CLOUD#289): только когда нужно согласие — без него войти нельзя; просто «записывается» не показываем -->
 			<NcNoteCard
@@ -120,6 +120,16 @@
 							</template>
 						</NcPopover>
 
+						<MediaDevicesSelector
+							v-if="phoneSetup"
+							compact
+							kind="audioinput"
+							:muted="!audioOn"
+							:devices="devices"
+							:deviceId="audioInputId"
+							@refresh="updateDevices"
+							@update:deviceId="handleAudioInputIdChange" />
+
 						<!-- Video toggle -->
 						<NcButton
 							v-if="!videoStreamError"
@@ -152,22 +162,33 @@
 								</p>
 							</template>
 						</NcPopover>
-						<NcButton
-							v-if="isPhone && isBeforeJoinCall && !k7MobileDevices"
-							class="k7-open-devices"
-							variant="secondary"
-							@click="k7MobileDevices = true">
-							<template #icon>
-								<IconCogOutline :size="20" />
-							</template>
-							Устройства
-						</NcButton>
+						<MediaDevicesSelector
+							v-if="phoneSetup"
+							compact
+							kind="videoinput"
+							:muted="!videoOn"
+							:devices="devices"
+							:deviceId="videoInputId"
+							@refresh="updateDevices"
+							@update:deviceId="handleVideoInputIdChange" />
+						<template v-if="phoneSetup">
+							<MediaDevicesSpeakerTest :disabled="!!audioStreamError" />
+							<MediaDevicesSelector
+								compact
+								kind="audiooutput"
+								:enabled="audioOutputSupported"
+								:devices="audioOutputDevices"
+								:deviceId="audioOutputId"
+								@refresh="updateDevices"
+								@update:deviceId="handleAudioOutputIdChange" />
+						</template>
 					</div>
 				</div>
 				<div class="media-settings__settings">
 					<div class="media-settings__fields">
 						<!-- Tab panels -->
-						<MediaSettingsTabs v-show="!isPhone || !isBeforeJoinCall || k7MobileDevices" v-model:active="tabContent" :tabs="tabs">
+						<FaceFrameSelector v-if="phoneSetup" compact :disabled="!showVideo || !!videoStreamError" />
+						<MediaSettingsTabs v-else v-model:active="tabContent" :tabs="tabs">
 							<template #tab-panel:devices>
 								<MediaDevicesSelector
 									kind="audioinput"
@@ -217,7 +238,7 @@
 						<!-- Guest display name setting-->
 						<!-- ket4tec (NAS_CLOUD#161): до звонка имя — поле на странице; здесь только в звонке или если имя было пусто при открытии -->
 						<!-- #172: в звонке имени, «Придумать» и «Войти» нет — это проверка устройств, не вход -->
-						<SetGuestUsername v-if="isGuest && !isInCall && (k4NameEmpty || (isPhone && isBeforeJoinCall))" v-show="!isPhone || !k7MobileDevices" compact />
+						<SetGuestUsername v-if="isGuest && !isInCall && (k4NameEmpty || (isPhone && isBeforeJoinCall))" compact />
 
 						<!-- ket4tec (NAS_CLOUD#156): «начать запись сразу» убрана у всех, isRecordingFromStart всегда false -->
 						<!-- Notify call option-->
@@ -232,7 +253,7 @@
 
 						<!-- ket4tec 9Б п.26: бледная кнопка без причины непонятна; имя ввели — подсказка прячется, но место держит (#172: превью не прыгает) -->
 						<p
-							v-if="isBeforeJoinCall && isGuest && (!isPhone || !k7MobileDevices)"
+							v-if="isBeforeJoinCall && isGuest"
 							class="k4-join-hint"
 							:style="guestNameStore.guestUserName.length ? { visibility: 'hidden' } : null"
 							:aria-hidden="guestNameStore.guestUserName.length ? 'true' : null">
@@ -243,21 +264,14 @@
 					<NcButton
 						v-if="showUpdateChangesButton || isInCall"
 						class="action-button k4-apply"
-						:disabled="!showUpdateChangesButton"
-						:style="showUpdateChangesButton ? null : { visibility: 'hidden' }"
+						:disabled="!phoneSetup && !showUpdateChangesButton"
+						:style="phoneSetup || showUpdateChangesButton ? null : { visibility: 'hidden' }"
 						@click="closeModalAndApplySettings">
-						{{ isDeviceCheck ? t('spreed', 'Save') : t('spreed', 'Apply settings') }}
-					</NcButton>
-					<NcButton
-						v-if="isPhone && isBeforeJoinCall && k7MobileDevices"
-						class="k7-back-entry"
-						variant="primary"
-						@click="k7MobileDevices = false">
-						Готово
+						{{ phoneSetup ? 'Вернуться в звонок' : isDeviceCheck ? t('spreed', 'Save') : t('spreed', 'Apply settings') }}
 					</NcButton>
 					<!-- Join call -->
 					<CallButton
-						v-else-if="isBeforeJoinCall && (!isPhone || !k7MobileDevices)"
+						v-if="isBeforeJoinCall"
 						class="action-button"
 						isMediaSettings
 						:disabled="disabledCallButton"
@@ -322,7 +336,6 @@ export default {
 	name: 'MediaSettings',
 
 	components: {
-		IconCogOutline,
 		CallButton,
 		MediaDevicesSelector,
 		MediaDevicesSpeakerTest,
@@ -456,7 +469,6 @@ export default {
 	data() {
 		return {
 			show: false,
-			k7MobileDevices: false,
 			k4NameEmpty: false, // ket4tec (NAS_CLOUD#161): имя гостя пусто при открытии — поле не пропадает с первой буквой
 			tabContent: 'devices',
 			audioOn: undefined,
@@ -581,6 +593,10 @@ export default {
 			}
 			return this.recordingConsent === CONFIG.RECORDING_CONSENT.REQUIRED
 				|| (this.recordingConsent === CONFIG.RECORDING_CONSENT.OPTIONAL && this.conversation.recordingConsent === CALL.RECORDING_CONSENT.ENABLED)
+		},
+
+		phoneSetup() {
+			return this.isDialog && this.isPhone && (this.isBeforeJoinCall || this.isInCall)
 		},
 
 		isBeforeJoinCall() {
@@ -858,10 +874,6 @@ export default {
 		},
 
 		handleDialogClose() {
-			if (this.isPhone && this.isBeforeJoinCall && this.k7MobileDevices) {
-				this.k7MobileDevices = false
-				return
-			}
 			if (this.isBeforeJoinCall && this.isVoiceRoom && !this.isGuest) {
 				this.$router?.push({ name: 'root' })
 			}
@@ -870,7 +882,6 @@ export default {
 
 		showMediaSettings(page) {
 			this.show = true
-			this.k7MobileDevices = false
 			if (page === 'video-verification') {
 				this.isPublicShareAuthSidebar = true
 			}
@@ -1119,7 +1130,17 @@ export default {
 		},
 
 		handleAudioInputIdChange(audioInputId) {
+			if (this.phoneSetup && audioInputId === null) {
+				// Keep the device available for the adjacent unmute button.
+				if (this.audioOn) {
+					this.toggleAudio()
+				}
+				return
+			}
 			this.audioInputId = audioInputId
+			if (this.phoneSetup && !this.audioOn) {
+				this.toggleAudio()
+			}
 			this.audioDeviceStateChanged = true
 			this.updatePreferences('audioinput')
 		},
@@ -1130,7 +1151,17 @@ export default {
 		},
 
 		handleVideoInputIdChange(videoInputId) {
+			if (this.phoneSetup && videoInputId === null) {
+				// Keep the device available for the adjacent unmute button.
+				if (this.videoOn) {
+					this.toggleVideo()
+				}
+				return
+			}
 			this.videoInputId = videoInputId
+			if (this.phoneSetup && !this.videoOn) {
+				this.toggleVideo()
+			}
 			this.videoDeviceStateChanged = true
 			this.updatePreferences('videoinput')
 		},
@@ -1340,28 +1371,129 @@ export default {
 	:root:root:root body .media-settings__toggles .button-vue { width: 40px; min-width: 40px; height: 40px; }
 }
 @media (max-width: 500px) {
-	:root:root:root body .modal-wrapper:has(.k7-mobile-entry),
-	:root:root:root body .modal-wrapper:has(.k7-mobile-devices) { position: fixed !important; top: var(--k7-vv-top, 0px) !important; height: var(--k7-vv-height, 100dvh) !important; padding: 16px 16px max(16px, var(--k7-ios-pill, 0px)) !important; box-sizing: border-box; justify-content: center !important; }
-	:root:root:root body .modal-container:has(.k7-mobile-entry),
-	:root:root:root body .modal-container:has(.k7-mobile-devices) { height: auto !important; max-height: 100% !important; border-radius: 24px !important; }
-	:root:root:root body .k7-mobile-entry, :root:root:root body .k7-mobile-devices { padding: 16px !important; }
-	:root:root:root body .k7-mobile-entry .media-settings__content--mobile { display: flex !important; gap: 12px !important; }
-	:root:root:root body .k7-mobile-entry .media-settings__preview { flex: 0 0 auto !important; align-self: flex-start; margin-inline: 0 !important; width: min(58%, max(100px, calc(var(--k7-vv-height, 100dvh) * .32))) !important; min-height: 0; overflow: visible !important; }
-	:root:root:root body .k7-mobile-entry .media-settings__toggles { inset-inline-start: calc(100% + 10px); inset-inline-end: auto; top: 50%; bottom: auto; inset-block-end: auto; transform: translateY(-50%); width: calc(100vw - 76px - 100%); display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-	:root:root:root body .k7-mobile-entry .media-settings__toggles::before { content: 'Камера и звук'; grid-column: 1 / -1; color: var(--k7-fg); font-weight: 700; font-size: 13px; }
-	:root:root:root body .k7-mobile-entry .media-settings__toggles .button-vue { width: 100% !important; max-width: none !important; min-width: 0 !important; height: 44px !important; border-radius: 14px !important; background: var(--k7-bg3) !important; }
-	:root:root:root body .k7-mobile-entry .media-settings__toggles .k7-open-devices { grid-column: 1 / -1; font-size: 12px; }
-	:root:root:root body .k7-mobile-entry .media-settings__preview-mirror { display: none; }
-	:root:root:root body .k7-mobile-entry .media-settings__settings { width: 100%; }
-	:root:root:root body .k7-mobile-entry .media-settings__fields { overflow: visible !important; }
-	:root:root:root body .k7-mobile-entry .k4-join-hint, :root:root:root body .k7-mobile-entry .login-info { display: none !important; }
-	:root:root:root body .k7-mobile-entry .username-form__dice { width: 44px !important; min-width: 44px !important; padding: 0 !important; color: var(--k7-acc); background: var(--k7-bg3); }
-	:root:root:root body .k7-mobile-entry .username-form__dice .button-vue__text { position: absolute; clip-path: inset(50%); }
-	:root:root:root body .k7-mobile-entry .media-settings__title { text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
-	:root:root:root body .k7-mobile-entry .action-button { margin-top: 12px !important; }
-	:root:root:root body .k7-mobile-devices .media-settings__content--mobile { gap: 12px !important; overflow-y: auto; }
-	:root:root:root body .k7-mobile-devices .media-settings__preview { flex: 0 0 145px !important; width: 145px !important; min-height: 145px; }
-	:root:root:root body .k7-mobile-devices .media-settings__toggles { display: none; }
-	:root:root:root body .k7-mobile-devices .k7-back-entry.button-vue { width: 100%; min-height: 48px; margin-top: 12px; border-radius: 24px !important; border: 0 !important; background: var(--k7-grad) !important; color: white !important; }
+	:root:root:root body .modal-wrapper:has(.k7-phone-setup) {
+		position: fixed !important;
+		top: var(--k7-vv-top, 0px) !important;
+		height: var(--k7-vv-height, 100dvh) !important;
+		padding: 12px clamp(9px, 4vw, 16px) max(12px, var(--k7-ios-pill, 0px)) !important;
+		box-sizing: border-box;
+		justify-content: center !important;
+
+		.modal-container {
+			height: auto !important;
+			max-height: 100% !important;
+			border-radius: 26px !important;
+		}
+		// In the call the name field is absent. Reserve its space below the sheet.
+		&:has(.k7-mobile-devices) { padding-bottom: calc(max(12px, var(--k7-ios-pill, 0px)) + 63px) !important; }
+	}
+	:root:root:root body .k7-phone-setup {
+		--setup-gap: 12px;
+		--setup-icon: 44px;
+		--setup-picture: 46%;
+		padding: 16px !important;
+		.media-settings__title { text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
+		.media-settings__content--mobile {
+			container-type: inline-size;
+			display: grid !important;
+			grid-template-columns: var(--setup-picture) minmax(0, 1fr);
+			grid-template-rows: minmax(151px, auto) auto;
+			align-items: center;
+			gap: var(--setup-gap) !important;
+			flex: none;
+		}
+		.media-settings__preview {
+			width: 100% !important;
+			margin: 0 !important;
+			min-height: 0;
+			overflow: visible;
+			border-radius: 18px !important;
+			.preview__video, .preview__novideo { border-radius: inherit; overflow: hidden; }
+		}
+		.media-settings__preview-mirror.button-vue {
+			top: auto;
+			bottom: 4px;
+			inset-inline-end: 4px;
+			width: 36px;
+			height: 36px;
+			min-width: 36px;
+			min-height: 36px;
+			background: #211b24aa !important;
+			color: #fff !important;
+		}
+		.media-settings__toggles {
+			inset-inline-start: calc(100% + var(--setup-gap));
+			top: 50%;
+			inset-block-end: auto;
+			transform: translateY(-50%);
+			width: calc(100cqw - 100% - var(--setup-gap));
+			display: grid;
+			grid-template-columns: var(--setup-icon) minmax(0, 1fr);
+			grid-auto-rows: 47px;
+			align-items: center;
+			gap: 5px 7px;
+			.button-vue {
+				width: var(--setup-icon) !important;
+				min-width: var(--setup-icon) !important;
+				height: var(--setup-icon) !important;
+				min-height: var(--setup-icon) !important;
+				border: 0 !important;
+				border-radius: 50% !important;
+				margin: 0 !important;
+				padding: 0 !important;
+			}
+			.button-vue { box-shadow: none !important; background: var(--k7-bg3) !important; }
+			.button-vue:is([aria-label^="Включить"], [aria-label*="недоступно"]) { color: var(--k7-dng) !important; background: color-mix(in srgb, var(--k7-dng) 10%, var(--k7-bg2)) !important; }
+			.media-devices-speaker-test-button { position: static !important; inset: auto !important; transform: none !important; }
+			.media-devices-speaker-test-button .button-vue__text { display: none; }
+		}
+		.media-settings__settings { grid-column: 1 / -1; width: 100%; }
+		.media-settings__fields { overflow: visible !important; }
+		.face-frame {
+			margin: 0;
+			border: 1px solid var(--k7-line2);
+			border-radius: 18px;
+			padding: 4px 13px 7px;
+			&__switch { display: flex; align-items: center; justify-content: space-between; min-height: 43px; font-size: 15px; font-weight: 600; }
+			&__switch input[type=checkbox] {
+				min-height: 0 !important;
+				box-sizing: border-box;
+				appearance: none;
+				display: block;
+				width: 42px;
+				height: 25px;
+				margin: 0;
+				padding: 2px;
+				border-radius: 24px;
+				border: none;
+				background: var(--k7-line2);
+				&:checked { background: var(--k7-acc); }
+				&::before { content: ''; display: block; width: 21px; height: 21px; border-radius: 50%; background: white; box-shadow: 0 1px 4px #0002; }
+				&:checked::before { transform: translateX(17px); }
+			}
+			&__range { min-height: 34px; padding: 0; gap: 12px; }
+			&__range:has(:disabled), &__switch:has(:disabled) { opacity: .48; }
+			&__end { text-transform: capitalize; }
+		}
+		.k4-join-hint, .login-info { display: none !important; }
+		.username-form { margin-top: 14px; column-gap: 8px; }
+		.username-form .input-field__main-wrapper, .username-form .input-field__input { border-radius: 17px !important; }
+		.username-form .input-field__input, .username-form .username-form__dice { min-height: 49px !important; }
+		.username-form__dice { width: 48px !important; min-width: 48px !important; padding: 0 !important; color: var(--k7-acc); background: var(--k7-bg3) !important; border-radius: 16px !important; }
+		.username-form__dice .button-vue__text { position: absolute; clip-path: inset(50%); }
+		.action-button { margin-top: 12px !important; }
+		&:has(.username-form input:focus) {
+			.media-settings__content--mobile { row-gap: 8px !important; }
+			padding-block: 9px !important;
+			.face-frame { display: none; }
+			.username-form { margin-top: 0; }
+		}
+		@media (max-width: 375px) {
+			--setup-gap: 8px;
+			--setup-picture: 44%;
+			padding-inline: 12px !important;
+			.media-settings__toggles { column-gap: 4px; }
+		}
+	}
 }
 </style>

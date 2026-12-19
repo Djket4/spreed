@@ -15,6 +15,8 @@ import {
 	setFaceFrameRange,
 } from '../../utils/media/pipeline/FaceFrame.js'
 
+defineProps<{ compact?: boolean, disabled?: boolean }>()
+
 // ket4tec (NAS_CLOUD#232): «Автокадрирование» вкл/выкл и «Дальность» по живому превью вместо списка авто/x1/x2
 const level = ref<string>(getFaceFrameLevel())
 const off = onFaceFrameLevelChange(() => {
@@ -48,14 +50,23 @@ function onRange(event: Event) {
 
 <template>
 	<div class="face-frame">
-		<NcCheckboxRadioSwitch v-model="enabled" type="switch">
+		<label v-if="compact" class="face-frame__switch">
+			Автокадрирование
+			<input
+				v-model="enabled"
+				type="checkbox"
+				role="switch"
+				:disabled="disabled">
+		</label>
+		<NcCheckboxRadioSwitch v-else v-model="enabled" type="switch">
 			Автокадрирование
 		</NcCheckboxRadioSwitch>
-		<label v-if="enabled" class="face-frame__range">
-			<span>Дальность</span>
+		<label v-if="compact || enabled" class="face-frame__range">
+			<span v-if="!compact">Дальность</span>
 			<span class="face-frame__end">дальше</span>
 			<input
 				type="range"
+				:disabled="disabled || !enabled"
 				min="0"
 				max="1"
 				:step="STEP"
