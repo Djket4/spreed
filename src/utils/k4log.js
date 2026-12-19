@@ -230,7 +230,8 @@ export function stopK4Log() {
 	if (!token) {
 		return
 	}
-	push({ t: Date.now(), k: 'stop' })
+	// Do not evict a diagnostic event just to fit the final stop marker.
+	buf.push({ t: Date.now(), k: 'stop' })
 	while (buf.length) {
 		flush() // весь буфер пачками по MAX_POST, `stop` — последним
 	}

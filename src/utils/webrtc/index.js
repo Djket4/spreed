@@ -222,12 +222,18 @@ function setupWebRtc() {
  *
  * @param {string} token Conversation to join
  * @param {string} sessionId Session id to join with
- * @return {Promise<void>}
+ * @param {string} [rejoinFromSessionId] Previous session when reconnecting automatically
+ * @return {Promise<void | false>} False when an automatic rejoin was superseded
  */
-async function signalingJoinConversation(token, sessionId) {
+async function signalingJoinConversation(token, sessionId, rejoinFromSessionId) {
 	await connectSignaling(token)
 	if (tokensInSignaling[token]) {
-		await signaling.joinRoom(token, sessionId)
+		const roomSignaling = signaling
+		const joined = await roomSignaling.joinRoom(token, sessionId, rejoinFromSessionId)
+		if (joined === false || (rejoinFromSessionId && (roomSignaling !== signaling
+			|| roomSignaling.currentRoomToken !== token || roomSignaling.nextcloudSessionId !== sessionId))) {
+			return false
+		}
 	}
 }
 
@@ -274,9 +280,6 @@ async function signalingJoinCall(token, flags, silent, recordingConsent, silentF
 			// The previous state might be wiped after the media is started, so
 			// it should be saved now.
 			const noiseSuppressionWithModel = !!BrowserStorage.getItem('noiseSuppressionWithModel')
-			// ket4tec: everyone joins muted with video off; the pre-join check only previews devices
-			const enableAudio = false
-			const enableVideo = false
 			const enableVirtualBackground = !!BrowserStorage.getItem('virtualBackgroundEnabled')
 			const virtualBackgroundType = BrowserStorage.getItem('virtualBackgroundType')
 			const virtualBackgroundBlurStrength = BrowserStorage.getItem('virtualBackgroundBlurStrength')
@@ -284,16 +287,9 @@ async function signalingJoinCall(token, flags, silent, recordingConsent, silentF
 
 			localMediaModel.set('token', token)
 
-			if (enableAudio) {
-				localMediaModel.enableAudio()
-			} else {
-				localMediaModel.disableAudio()
-			}
-			if (enableVideo) {
-				localMediaModel.enableVideo()
-			} else {
-				localMediaModel.disableVideo()
-			}
+			// ket4tec: the device check is preview only. Disable both tracks before capture starts.
+			localMediaModel.disableAudio()
+			localMediaModel.disableVideo({ animate: false })
 			if (enableVirtualBackground) {
 				localMediaModel.enableVirtualBackground()
 			} else {
