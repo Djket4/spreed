@@ -350,6 +350,9 @@ namespace OCA\Talk;
  * @psalm-type TalkParticipant = array{
  *     // The unique identifier for the given actor type
  *     actorId: string,
+ *     // Optional local avatar metadata for the KET4TEC participant list
+ *     k4GeneratedAvatar?: bool,
+ *     k4AvatarVersion?: string,
  *     // The cloud id of the invited user
  *     invitedActorId?: string,
  *     // Currently known `users|guests|emails|groups|circles` (see [Constants - Attendee types](https://nextcloud-talk.readthedocs.io/en/latest/constants#attendee-types))

@@ -34,6 +34,7 @@
 			v-else
 			:key="id + (isDarkTheme ? '-dark' : '-light') + (k4plain && disableMenu)"
 			:user="id"
+			:version="avatarVersion"
 			:isNoUser="k4plain && disableMenu"
 			:displayName="name"
 			:menuContainer="menuContainer"
@@ -102,6 +103,16 @@ export default {
 	},
 
 	props: {
+		generatedAvatar: {
+			type: Boolean,
+			default: undefined,
+		},
+
+		avatarVersion: {
+			type: String,
+			default: undefined,
+		},
+
 		token: {
 			type: String,
 			default: null,
@@ -196,7 +207,7 @@ export default {
 
 	computed: {
 		k4plain() {
-			return !this.isSpecialAvatar && k4plainAvatar(this.id)
+			return !this.isSpecialAvatar && (this.generatedAvatar ?? k4plainAvatar(this.id))
 		},
 
 		// буквы как у NcAvatar: первая и первая после последнего пробела

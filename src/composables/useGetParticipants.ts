@@ -17,6 +17,7 @@ import { CONVERSATION } from '../constants.ts'
 import { EventBus } from '../services/EventBus.ts'
 import { useActorStore } from '../stores/actor.ts'
 import { useSessionStore } from '../stores/session.ts'
+import { useSidebarStore } from '../stores/sidebar.ts'
 import { isChannelConversation } from '../utils/conversation.ts'
 import { useDocumentVisibility } from './useDocumentVisibility.ts'
 import { useGetToken } from './useGetToken.ts'
@@ -36,10 +37,14 @@ let throttleLongUpdateTimeout: ReturnType<typeof setTimeout> | undefined
 function useGetParticipantsComposable(activeTab = ref('participants')) {
 	const actorStore = useActorStore()
 	const sessionStore = useSessionStore()
+	const sidebarStore = useSidebarStore()
 	const store = useStore()
 	const isInCall = useIsInCall()
 	const isDocumentVisible = useDocumentVisibility()
 
+	// Refresh visible participant photos together, never with a timer per tile.
+	const avatarRefreshMs = 5 * 60 * 1000
+	let lastFetch = 0
 	const isActive = computed(() => activeTab.value === 'participants')
 	const token = useGetToken()
 	const conversation = computed<Conversation | undefined>(() => store.getters.conversation(token.value))
@@ -180,6 +185,7 @@ function useGetParticipantsComposable(activeTab = ref('participants')) {
 			return
 		}
 
+		lastFetch = Date.now()
 		fetchingParticipants = true
 		cancelPendingUpdates()
 
@@ -215,6 +221,24 @@ function useGetParticipantsComposable(activeTab = ref('participants')) {
 	}
 
 	initialiseGetParticipants()
+
+	const visibleList = computed(() => token.value && isActive.value && isDocumentVisible.value && sidebarStore.show)
+	watch(visibleList, (visible, _, onCleanup) => {
+		if (!visible) {
+			return
+		}
+		let timer: ReturnType<typeof setTimeout>
+		/** A regular participant update also postpones the next photo refresh. */
+		function refresh() {
+			if (lastFetch && Date.now() - lastFetch >= avatarRefreshMs) {
+				cancelableGetParticipants()
+			}
+			const remaining = lastFetch + avatarRefreshMs - Date.now()
+			timer = setTimeout(refresh, remaining > 0 ? remaining : avatarRefreshMs)
+		}
+		refresh()
+		onCleanup(() => clearTimeout(timer))
+	}, { immediate: true })
 
 	watch(token, () => {
 		cancelPendingUpdates()
