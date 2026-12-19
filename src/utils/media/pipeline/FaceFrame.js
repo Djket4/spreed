@@ -5,6 +5,7 @@
 
 import { FaceDetector } from '@mediapipe/tasks-vision'
 import { showWarning } from '@nextcloud/dialogs'
+import { isIOS } from '../../browserCheck.ts'
 import { calllog } from '../../calllog.js'
 import { getWasmFileset } from '../effects/virtual-background/VideoStreamBackgroundEffect.js'
 import { stepWindow } from './FaceSmooth.js'
@@ -17,6 +18,9 @@ export const LEVELS = ['off', 'auto']
 const RANGE_KEY = 'k4FaceFrameRange'
 
 const DETECT_INTERVAL_MS = 125 // не чаще 8 раз/с
+const STABLE_DETECT_MS = 250 // iPhone: устойчивое одиночное лицо
+const STABLE_FACE_MS = 1000
+const STABLE_FACE_HITS = 8
 const TILE_INTERVAL_MS = 500 // плитки (лица нет) не чаще 2 раз/с
 const SLOW_DETECT_MS = 25 // дольше — следующая детекция откладывается
 const RVFC_WAIT_MS = 300 // нет первого rVFC -> requestAnimationFrame
@@ -346,6 +350,39 @@ function detStats(d) {
 		detAvg: sorted.length ? round1(sorted.reduce((a, b) => a + b, 0) / sorted.length) : 0,
 		detP95: sorted.length ? round1(sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))]) : 0,
 	}
+}
+
+/**
+ * Выдержка на неподвижном лице. Неподвижная опорная рамка обнаруживает накопленный дрейф.
+ *
+ * @param {object} d состояние текущего запуска
+ * @param {Array<object>} faces рамки текущей полной детекции
+ * @param {number} now время кадра, мс
+ * @param {boolean} enabled разрешён ли режим на устройстве
+ * @return {number} интервал следующей полной детекции, мс
+ */
+export function stableDetectionInterval(d, faces, now, enabled) {
+	if (!enabled || faces.length !== 1) {
+		d.detectRest = null
+		return DETECT_INTERVAL_MS
+	}
+	const f = faces[0]
+	const old = d.detectRest
+	const close = old && f.w > 0 && f.h > 0
+		&& Math.abs((f.x + f.w / 2) - (old.face.x + old.face.w / 2)) <= old.face.w * 0.1
+		&& Math.abs((f.y + f.h / 2) - (old.face.y + old.face.h / 2)) <= old.face.h * 0.1
+		&& Math.abs(f.w / old.face.w - 1) <= 0.1
+		&& Math.abs(f.h / old.face.h - 1) <= 0.1
+		&& now - old.last <= STABLE_DETECT_MS + 50
+	if (!close) {
+		d.detectRest = { face: { ...f }, since: now, last: now, hits: 1 }
+		return DETECT_INTERVAL_MS
+	}
+	old.last = now
+	old.hits++
+	return old.hits >= STABLE_FACE_HITS && now - old.since >= STABLE_FACE_MS
+		? STABLE_DETECT_MS
+		: DETECT_INTERVAL_MS
 }
 
 /**
@@ -976,8 +1013,21 @@ export default class FaceFrame extends TrackSinkSource {
 	// не больше одной детекции за кадр: полный кадр (до 8 раз/с), а когда лица нет — плитка (до 2 раз/с)
 	_maybeDetect(d, now) {
 		const { video } = d
+		const phone = isIOS && /iPhone/i.test(navigator.userAgent)
+		if (phone && !d.eased && !d.frozen) {
+			const angle = window.orientation ?? window.screen?.orientation?.angle ?? null
+			const dims = `${video.videoWidth}x${video.videoHeight}:${angle}`
+			if (d.detectDims && d.detectDims !== dims) {
+				d.detectRest = null
+				d.nextDetectAt = Math.min(d.nextDetectAt, now)
+			}
+			d.detectDims = dims
+		}
 		const full = now >= d.nextDetectAt
-		const iv = d.eased ? DETECT_INTERVAL_MS * 2 : DETECT_INTERVAL_MS
+		let iv = d.eased ? DETECT_INTERVAL_MS * 2 : DETECT_INTERVAL_MS
+		if (d.eased || d.frozen) {
+			d.detectRest = null
+		}
 		// до первой отрисовки плитки — каждый кадр: лицо у края полный кадр не видит, по 2 плитки/с искали бы до 2 с
 		const tileDue = !full && d.noFace && (!d.placed || now >= d.nextTileAt)
 		if (d.frozen || !d.detector || !(full || tileDue)) {
@@ -992,6 +1042,7 @@ export default class FaceFrame extends TrackSinkSource {
 				fc.getContext('2d').drawImage(video, 0, 0, fc.width, fc.height)
 				faces = this._detectBoxes(d, fc, fc.width, fc.height, now)
 			} else {
+				d.detectRest = null
 				// плитка — вырезка исходных пикселей в канвас DETECT_TILE_PX: далёкое лицо крупнее, чем в полном кадре
 				tile = TILES[d.tileIdx % TILES.length]
 				const tc = this._detectCanvas(d, 'tileCanvas', DETECT_TILE_PX)
@@ -1001,6 +1052,9 @@ export default class FaceFrame extends TrackSinkSource {
 				faces = this._detectBoxes(d, tc, tc.width, tc.height, now).map((b) => tileToFrame(b, tile))
 			}
 			if (full) {
+				if (!d.eased) {
+					iv = stableDetectionInterval(d, faces, now, phone)
+				}
 				d.noFace = !faces.length
 			}
 			if (tile && !faces.length) {
@@ -1034,6 +1088,7 @@ export default class FaceFrame extends TrackSinkSource {
 			d.dmiss = (d.dmiss || 0) + (faces.length ? 0 : 1)
 			d.dtile = (d.dtile || 0) + (tile ? 1 : 0)
 		} catch (e) {
+			d.detectRest = null
 			if (d.keepLiveInput) {
 				this._fallback(d, 'detector', 'детектор не обработал кадр: ' + e?.message)
 				return
