@@ -623,7 +623,7 @@ export default class FaceFrame extends TrackSinkSource {
 				try {
 					// ket4tec (NAS_CLOUD#160): было — рисовали на каждый колбэк (Safari: rVFC и rAF идут с частотой экрана, 57–60 к/с
 					// при камере 30); теперь рисуем только на новый кадр входа
-					if (!d.background && this._isNewFrame(d, d.useRaf ? undefined : meta, cb)) {
+					if (!d.framePump && this._isNewFrame(d, d.useRaf ? undefined : meta, cb)) {
 						d.lastDraw = cb
 						this._renderFrame(d, cb)
 					}
@@ -670,18 +670,22 @@ export default class FaceFrame extends TrackSinkSource {
 			}
 			wasHidden = document.hidden
 			if (document.hidden) {
-				if (this._inst === 'call' && d.published && !d.background) {
-					this._startBackground(d)
+				this._stopFramePump(d)
+				if (this._inst === 'call' && d.published && !d.framePump) {
+					this._startFramePump(d, 'hidden')
 				}
 				return
 			}
-			this._stopBackground(d)
+			this._stopFramePump(d)
 			d.startedAt = d.outAt = performance.now()
 			if (d.lastFace) {
 				d.lastFace = d.startedAt
 			}
 			d.lastTick = d.startedAt
 			d.lowSince = 0
+			if (d.processorActive && !d.frozen) {
+				this._startFramePump(d, 'visible')
+			}
 			if (!d.useRaf) {
 				video.cancelVideoFrameCallback?.(d.frameRequest)
 				schedule()
@@ -883,6 +887,19 @@ export default class FaceFrame extends TrackSinkSource {
 				d.lowSince = 0
 				logEv('framing_ease', { inst: this._inst, drawfps: round1(d.fps || 0), infps: (d.inFps ?? null) === null ? null : round1(d.inFps) })
 			} else if (now - d.lowSince >= EASE_JUDGE_MS && now - d.easeAt >= EASE_JUDGE_MS) {
+				if (!d.processorTried && this._inst === 'call' && window.MediaStreamTrackProcessor) {
+					d.processorTried = true
+					d.processorActive = true
+					d.lowSince = 0
+					d.easeAt = now
+					d.outAt = now
+					this._startFramePump(d, 'visible')
+					return
+				}
+				if (d.processorActive) {
+					d.processorActive = false
+					this._stopFramePump(d)
+				}
 				this._fallback(d, 'lowFps', d.inFps === null ? `fps выхода ${stats.fps} < ${MIN_FPS} в течение ${LOW_FPS_MS} мс` : `отрисовка ${stats.fps} к/с при входе ${round1(d.inFps)} к/с (< ${LOW_FPS_RATIO * 100}%) в течение ${LOW_FPS_MS} мс`)
 			}
 		} else {
@@ -1052,15 +1069,15 @@ export default class FaceFrame extends TrackSinkSource {
 		}
 	}
 
-	_renderFrame(d, now) {
+	_renderFrame(d, now, source = d.video) {
 		const { video, canvas, ctx } = d
 		if (!video.videoWidth) {
 			return
 		}
 		// ket4tec (NAS_CLOUD#172): выход — квадрат (сторона = короткая сторона кадра), вырезается у отправителя:
 		// сдвиг к лицу видят все — собеседники, своя плитка и превью проверки устройств
-		const W = video.videoWidth
-		const H = video.videoHeight
+		const W = source.displayWidth || video.videoWidth
+		const H = source.displayHeight || video.videoHeight
 		const side = outSide(W, H, d.eased)
 		if (canvas.width !== side || canvas.height !== side) {
 			canvas.width = side
@@ -1095,15 +1112,15 @@ export default class FaceFrame extends TrackSinkSource {
 		this._trackFlips(d)
 
 		const { sx, sy, side: ss } = squareRect(d.win, W, H)
-		ctx.drawImage(video, sx, sy, ss, ss, 0, 0, side, side)
+		ctx.drawImage(source, sx, sy, ss, ss, 0, 0, side, side)
 		d.frames++
 		d.fpsFrames++
 
 		if (!d.published && d.frames >= MIN_FRAMES && this._probeOk(d)) {
 			d.published = true
 			this._setOutput(d.output)
-			if (this._inst === 'call' && document.hidden && !d.background) {
-				this._startBackground(d)
+			if (this._inst === 'call' && document.hidden && !d.framePump) {
+				this._startFramePump(d, 'hidden')
 			}
 		}
 
@@ -1131,31 +1148,59 @@ export default class FaceFrame extends TrackSinkSource {
 		}
 	}
 
-	// A hidden tab suspends rAF and video callbacks. Feed the same canvas from
-	// camera frames, keeping the last crop while face detection is paused.
-	async _startBackground(d) {
-		const bg = { win: { ...d.win } }
-		d.background = bg
+	// One reader feeds the canvas in either mode. A hidden tab keeps the last
+	// crop; a visible tab continues the normal tracking and output checks.
+	async _startFramePump(d, mode) {
+		const pump = { win: { ...d.win }, mode }
+		d.framePump = pump
 		const draw = (source, width, height) => {
-			if (d.background !== bg || !document.hidden || !width || !height) {
+			if (d.framePump !== pump || document.hidden !== (mode === 'hidden') || !width || !height) {
 				return
 			}
-			const { sx, sy, side } = squareRect(bg.win, width, height)
+			if (mode === 'visible') {
+				this._renderFrame(d, performance.now(), source)
+				return
+			}
+			const { sx, sy, side } = squareRect(pump.win, width, height)
 			d.ctx.drawImage(source, sx, sy, side, side, 0, 0, d.canvas.width, d.canvas.height)
 			d.output.requestFrame?.()
 			d.frames++
 			d.fpsFrames++
 		}
+		const recover = () => {
+			if (d.framePump !== pump || pump.recovering) return
+			pump.recovering = true
+			clearTimeout(pump.timeout)
+			pump.reader?.cancel().catch(() => {})
+			if (mode === 'visible') {
+				d.framePump = null
+				d.processorActive = false
+				// Give the ordinary drawing path a full output-probe interval.
+				d.outAt = performance.now()
+			} else {
+				pump.timer = setInterval(() => {
+					if (d.video.readyState >= 2) {
+						draw(d.video, d.video.videoWidth, d.video.videoHeight)
+					}
+				}, 1000 / 15)
+			}
+		}
+		const arm = () => {
+			clearTimeout(pump.timeout)
+			pump.timeout = setTimeout(recover, STALL_MS / 2)
+		}
 		if (window.MediaStreamTrackProcessor) {
 			try {
-				bg.reader = new window.MediaStreamTrackProcessor({ track: d.input, maxBufferSize: 1 }).readable.getReader()
-				while (d.background === bg) {
-					const { value, done } = await bg.reader.read()
-					if (done) {
-						break
-					}
+				pump.reader = new window.MediaStreamTrackProcessor({ track: d.input, maxBufferSize: 1 }).readable.getReader()
+				arm()
+				while (d.framePump === pump && !pump.recovering) {
+					const { value, done } = await pump.reader.read()
+					if (done) break
 					try {
-						draw(value, value.displayWidth, value.displayHeight)
+						if (!pump.recovering) {
+							draw(value, value.displayWidth, value.displayHeight)
+							arm()
+						}
 					} finally {
 						value.close()
 					}
@@ -1163,25 +1208,21 @@ export default class FaceFrame extends TrackSinkSource {
 			} catch {
 				// Some browsers only support track processing in a worker.
 			} finally {
-				bg.reader?.releaseLock()
-				bg.reader = null
+				clearTimeout(pump.timeout)
+				pump.reader?.releaseLock()
+				pump.reader = null
 			}
 		}
-		if (d.background === bg) {
-			bg.timer = setInterval(() => {
-				if (d.video.readyState >= 2) {
-					draw(d.video, d.video.videoWidth, d.video.videoHeight)
-				}
-			}, 1000 / 15)
-		}
+		recover()
 	}
 
-	_stopBackground(d) {
-		const bg = d.background
-		if (bg) {
-			d.background = null
-			clearInterval(bg.timer)
-			bg.reader?.cancel().catch(() => {})
+	_stopFramePump(d) {
+		const pump = d.framePump
+		if (pump) {
+			d.framePump = null
+			clearTimeout(pump.timeout)
+			clearInterval(pump.timer)
+			pump.reader?.cancel().catch(() => {})
 		}
 	}
 
@@ -1191,7 +1232,7 @@ export default class FaceFrame extends TrackSinkSource {
 			return
 		}
 		d.stopped = true
-		this._stopBackground(d)
+		this._stopFramePump(d)
 		this._lastWin = d.placed && d.lastFace ? { ...d.win } : null
 		clearTimeout(d.rvfcTimer)
 		clearTimeout(d.probeTimer)

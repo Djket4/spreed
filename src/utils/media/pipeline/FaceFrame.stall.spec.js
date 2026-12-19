@@ -88,7 +88,7 @@ describe('FaceFrame: сторож выхода', () => {
 			await vi.advanceTimersByTimeAsync(100)
 			expect(cancel).toHaveBeenCalledTimes(1)
 			expect(stream.locked).toBe(false)
-			expect(d.background).toBeNull()
+			expect(d.framePump).toBeNull()
 		} finally {
 			vi.unstubAllGlobals()
 		}
