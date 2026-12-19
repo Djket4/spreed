@@ -23,7 +23,7 @@ describe('phone expression sheet', () => {
 		})
 	}
 
-	test('starts with GIF, switches size without losing the sticker tab', async () => {
+	test('opens full-screen on GIF and keeps the selected tab while resizing', async () => {
 		open()
 		await nextTick()
 		const tabs = wrapper.findAll('[role=tab]')
@@ -32,10 +32,11 @@ describe('phone expression sheet', () => {
 		expect(wrapper.emitted('resize')[0][0]).toBeGreaterThan(0)
 		await tabs[1].trigger('click')
 		const expand = wrapper.get('.k7-expression-expand')
-		await expand.trigger('click')
 		expect(expand.attributes('aria-expanded')).toBe('true')
 		await expand.trigger('click')
 		expect(expand.attributes('aria-expanded')).toBe('false')
+		await expand.trigger('click')
+		expect(expand.attributes('aria-expanded')).toBe('true')
 		expect(tabs[1].attributes('aria-selected')).toBe('true')
 	})
 

@@ -1371,6 +1371,23 @@ export default {
 	:root:root:root body .media-settings__toggles .button-vue { width: 40px; min-width: 40px; height: 40px; }
 }
 @media (max-width: 500px) {
+	// Only the guest entry covers a placeholder. Keep the backdrop during a call.
+	body#body-public:has(.k7-mobile-entry) {
+		.modal-mask:has(.k7-mobile-entry) { background: transparent !important; backdrop-filter: none !important; }
+		.guest-join { visibility: hidden; }
+
+		// Keep the existing theme logo clear of the card and the keyboard.
+		#header .logo {
+			position: fixed;
+			margin: 0 !important;
+			inset-inline-start: clamp(9px, 4vw, 16px) !important;
+			top: max(6px, calc(var(--k7-vv-height, 100dvh) / 2 - 273px)) !important;
+		}
+		&:has(.username-form input:focus) #header .logo { visibility: hidden; }
+		@media (max-height: 550px) {
+			#header .logo { visibility: hidden; }
+		}
+	}
 	:root:root:root body .modal-wrapper:has(.k7-phone-setup) {
 		position: fixed !important;
 		top: var(--k7-vv-top, 0px) !important;
@@ -1383,6 +1400,16 @@ export default {
 			height: auto !important;
 			max-height: 100% !important;
 			border-radius: 26px !important;
+			box-shadow: 0 12px 40px #412b4511 !important;
+
+			.modal-container__close {
+				width: 40px !important;
+				min-width: 40px !important;
+				height: 40px !important;
+				border-radius: 50% !important;
+				background: var(--k7-bg3) !important;
+				color: var(--k7-fg2) !important;
+			}
 		}
 		// In the call the name field is absent. Reserve its space below the sheet.
 		&:has(.k7-mobile-devices) { padding-bottom: calc(max(12px, var(--k7-ios-pill, 0px)) + 63px) !important; }
@@ -1451,9 +1478,10 @@ export default {
 		.media-settings__fields { overflow: visible !important; }
 		.face-frame {
 			margin: 0;
-			border: 1px solid var(--k7-line2);
+			background: var(--k7-bg3);
+			border: none;
 			border-radius: 18px;
-			padding: 4px 13px 7px;
+			padding: 5px 14px 8px;
 			&__switch { display: flex; align-items: center; justify-content: space-between; min-height: 43px; font-size: 15px; font-weight: 600; }
 			&__switch input[type=checkbox] {
 				min-height: 0 !important;
@@ -1477,9 +1505,9 @@ export default {
 		}
 		.k4-join-hint, .login-info { display: none !important; }
 		.username-form { margin-top: 14px; column-gap: 8px; }
-		.username-form .input-field__main-wrapper, .username-form .input-field__input { border-radius: 17px !important; }
+		.username-form .input-field__main-wrapper, .username-form .input-field__input { border-radius: 26px !important; }
 		.username-form .input-field__input, .username-form .username-form__dice { min-height: 49px !important; }
-		.username-form__dice { width: 48px !important; min-width: 48px !important; padding: 0 !important; color: var(--k7-acc); background: var(--k7-bg3) !important; border-radius: 16px !important; }
+		.username-form__dice { width: 49px !important; min-width: 49px !important; padding: 0 !important; color: var(--k7-fg); background: var(--k7-bg3) !important; border-radius: 50% !important; }
 		.username-form__dice .button-vue__text { position: absolute; clip-path: inset(50%); }
 		.action-button { margin-top: 12px !important; }
 		&:has(.username-form input:focus) {
