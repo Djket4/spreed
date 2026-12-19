@@ -167,20 +167,20 @@ describe('ParticipantItem.vue', () => {
 		 * Check which text is currently rendered as a name
 		 * (text in user badges has a padding to separate words visually)
 		 * @param {object} participant participant object
-		 * @param {RegExp} regexp regex pattern which expected to be rendered
+		 * @param {string} expected expected text to be rendered
 		 */
-		function checkUserNameRendered(participant, regexp) {
+		function checkUserNameRendered(participant, expected) {
 			const wrapper = mountParticipant(participant)
 			const username = wrapper.find('.participant__user')
 			expect(username.exists()).toBeTruthy()
-			expect(username.text()).toMatch(regexp)
+			expect(username.text()).toBe(expected)
 		}
 
 		const testCases = [
 			['Alice', 'alice', ATTENDEE.ACTOR_TYPE.USERS, PARTICIPANT.TYPE.USER, 'Alice'],
 			['Alice', 'guest-id', ATTENDEE.ACTOR_TYPE.GUESTS, PARTICIPANT.TYPE.GUEST, 'Alice(guest)'],
 			['Alice', 'guest-id', ATTENDEE.ACTOR_TYPE.EMAILS, PARTICIPANT.TYPE.GUEST, 'Alice(guest)'],
-			['', 'guest-id', ATTENDEE.ACTOR_TYPE.GUESTS, PARTICIPANT.TYPE.GUEST, 'Guest(guest)'],
+			['', 'guest-id', ATTENDEE.ACTOR_TYPE.GUESTS, PARTICIPANT.TYPE.GUEST, 'Guest'],
 			// The role is rendered as an icon, its accessible name is part of the text content
 			['Alice', 'alice', ATTENDEE.ACTOR_TYPE.USERS, PARTICIPANT.TYPE.OWNER, 'Alice'],
 			['Alice', 'alice', ATTENDEE.ACTOR_TYPE.USERS, PARTICIPANT.TYPE.MODERATOR, 'Alice'],
@@ -192,7 +192,7 @@ describe('ParticipantItem.vue', () => {
 			['Alice', 'alice', ATTENDEE.ACTOR_TYPE.USERS, PARTICIPANT.TYPE.USER, 'Alice(in the lobby)'],
 			['Alice', 'guest-id', ATTENDEE.ACTOR_TYPE.GUESTS, PARTICIPANT.TYPE.GUEST, 'Alice(guest)(in the lobby)'],
 			['Alice', 'guest-id', ATTENDEE.ACTOR_TYPE.EMAILS, PARTICIPANT.TYPE.GUEST, 'Alice(guest)(in the lobby)'],
-			['', 'guest-id', ATTENDEE.ACTOR_TYPE.GUESTS, PARTICIPANT.TYPE.GUEST, 'Guest(guest)(in the lobby)'],
+			['', 'guest-id', ATTENDEE.ACTOR_TYPE.GUESTS, PARTICIPANT.TYPE.GUEST, 'Guest(in the lobby)'],
 			// Owners and moderators can skip the lobby, so they get no lobby badge
 			['Alice', 'alice', ATTENDEE.ACTOR_TYPE.USERS, PARTICIPANT.TYPE.OWNER, 'Alice'],
 			['Alice', 'alice', ATTENDEE.ACTOR_TYPE.USERS, PARTICIPANT.TYPE.MODERATOR, 'Alice'],
