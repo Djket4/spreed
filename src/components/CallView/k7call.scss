@@ -917,6 +917,35 @@ $k4up: calc(-1 * #{$k4lane});
 	#content-vue #call-container > .bottom-bar .buttons-bar { flex: 1 0 auto; justify-content: space-between; gap: 0 !important; min-width: calc(2 * var(--k7-btn)); }
 	#content-vue #call-container > .bottom-bar .bottom-bar-options .leave-call.call-button.button-vue:not(.leave-call-actions--split),
 	#content-vue #call-container > .bottom-bar .leave-call-actions--split button.leave-call-button--split.button-vue.action-item { width: 44px !important; min-width: 44px !important; height: 44px !important; min-height: 44px !important; }
+	#content-vue.in-call #call-container:has(.k7-expression-trigger) {
+		--k7-btn: clamp(36px, calc((100vw - 96px) / 6), 44px);
+		> .bottom-bar .bottom-bar-call-controls:has(.buttons-bar) {
+			justify-content: space-between;
+			.buttons-bar { display: contents; }
+		}
+		&:has(.k7-expression-trigger[aria-expanded=true]) > #videos {
+			bottom: calc(var(--bottom-bar-height) + var(--k7-sheet-height, 0px) + 12px);
+			height: auto;
+			// Keep the names readable when the compact picker leaves little vertical space.
+			@media (max-height: 779px) {
+				.grid-main-wrapper.is-grid .grid:has(> :nth-child(2):last-child, > :nth-child(3):last-child) {
+					display: flex !important;
+					flex-direction: row !important;
+					justify-content: center !important;
+					align-items: center;
+					gap: 8px !important;
+					--k7-tile-width: calc((100% - 8px) / 2);
+					&:has(> :nth-child(3)) { --k7-tile-width: calc((100% - 16px) / 3); }
+					> * {
+						width: min(var(--k7-tile-width), 100cqh) !important;
+						height: auto !important;
+						aspect-ratio: 1;
+						flex: none;
+					}
+				}
+			}
+		}
+	}
 	// Two participants: maximise equal square tiles while keeping the agreed 12px gap.
 	#call-container.k7-multi .grid-main-wrapper.is-grid .grid:has(> :nth-child(2):last-child) {
 		display: flex !important; flex-direction: column; justify-content: flex-start !important; align-items: center;

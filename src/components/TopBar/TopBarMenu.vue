@@ -5,6 +5,7 @@
 
 <template>
 	<NcActions
+		v-if="!isInCall || !isSmallPhone || hasInCallMenuActions"
 		forceMenu
 		:title="t('spreed', 'Conversation actions')"
 		:aria-label="t('spreed', 'Conversation actions')"
@@ -89,7 +90,7 @@
 
 		<!-- Device settings -->
 		<NcActionButton
-			v-if="isInCall"
+			v-if="isInCall && !isSmallPhone"
 			closeAfterClick
 			@click="showMediaSettingsDialog">
 			<template #icon>
@@ -174,6 +175,7 @@
 import { emit } from '@nextcloud/event-bus'
 import { t } from '@nextcloud/l10n'
 import { generateOcsUrl } from '@nextcloud/router'
+import { useMediaQuery } from '@vueuse/core'
 import NcActionButton from '@nextcloud/vue/components/NcActionButton'
 import NcActionLink from '@nextcloud/vue/components/NcActionLink'
 import NcActions from '@nextcloud/vue/components/NcActions'
@@ -265,6 +267,7 @@ export default {
 			isFullscreen: useDocumentFullscreen(),
 			canFullscreen: !!(document.fullscreenEnabled || document.webkitFullscreenEnabled),
 			isInCall: useIsInCall(),
+			isSmallPhone: useMediaQuery('(max-width: 500px)'),
 			appPost,
 			openInApp,
 			k4App: inApp,
@@ -358,6 +361,16 @@ export default {
 
 		canDownloadCallParticipants() {
 			return hasTalkFeature(this.token, 'download-call-participants') && this.canModerate && !this.isOneToOneConversation && !this.isClassified
+		},
+
+		hasInCallMenuActions() {
+			return (this.canFullModerate && (!this.isOneToOneConversation || this.canModerateRecording || this.hintRecording))
+				|| this.isFileConversation
+				|| this.k4App
+				|| this.k4Mac
+				|| this.canConfigureBreakoutRooms
+				|| this.canDownloadCallParticipants
+				|| this.actorStore.isLoggedIn
 		},
 
 		downloadCallParticipantsLink() {
