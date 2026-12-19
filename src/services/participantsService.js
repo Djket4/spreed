@@ -153,6 +153,7 @@ async function fetchParticipants(token, options) {
 	options = options || {}
 	options.params = options.params || {}
 	options.params.includeStatus = true
+	options.headers = { ...options.headers, 'X-K4-Avatars': '1' }
 	const response = await axios.get(generateOcsUrl('apps/spreed/api/v4/room/{token}/participants', { token }), options)
 	return response
 }

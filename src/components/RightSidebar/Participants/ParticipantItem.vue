@@ -18,6 +18,8 @@
 			<AvatarWrapper
 				:id="participant.actorId"
 				:key="participant.attendeeId"
+				:generatedAvatar="participant.k4GeneratedAvatar"
+				:avatarVersion="participant.k4AvatarVersion"
 				:token="token"
 				:name="computedName"
 				:source="participant.actorType"

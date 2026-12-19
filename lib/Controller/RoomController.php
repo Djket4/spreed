@@ -1478,23 +1478,29 @@ class RoomController extends AEnvironmentAwareOCSController {
 				|| ($p->getSession() instanceof Session && $p->getSession()->getInCall() > Participant::FLAG_DISCONNECTED));
 		}
 
-		$results = $headers = $statuses = [];
+		$results = $headers = $statuses = $generated = $versions = [];
 		$maxPingAge = $this->timeFactory->getTime() - Session::SESSION_TIMEOUT_KILL;
 
 		if ($this->userId !== null
 			&& $includeStatus
-			&& count($participants) < Config::USER_STATUS_INTEGRATION_LIMIT
-			&& $this->appManager->isEnabledForUser('user_status')) {
+			&& count($participants) < Config::USER_STATUS_INTEGRATION_LIMIT) {
 			$userIds = array_filter(array_map(static function (Participant $participant): ?string {
 				if ($participant->getAttendee()->getActorType() === Attendee::ACTOR_USERS) {
 					return $participant->getAttendee()->getActorId();
 				}
 				return null;
-			}, $participants));
+			}, $participants), static fn (?string $id): bool => $id !== null);
 
-			$statuses = $this->statusManager->getUserStatuses($userIds);
+			if ($this->appManager->isEnabledForUser('user_status')) {
+				$statuses = $this->statusManager->getUserStatuses($userIds);
+				$headers['X-Nextcloud-Has-User-Statuses'] = true;
+			}
 
-			$headers['X-Nextcloud-Has-User-Statuses'] = true;
+			// NAS_CLOUD#110: only local users already visible to this participant.
+			if ($userIds !== [] && $this->request->getHeader('X-K4-Avatars') === '1') {
+				$generated = $this->config->getUserValueForUsers('avatar', 'generated', $userIds);
+				$versions = $this->config->getUserValueForUsers('avatar', 'version', $userIds);
+			}
 		}
 
 		$currentUser = null;
@@ -1576,6 +1582,11 @@ class RoomController extends AEnvironmentAwareOCSController {
 						continue;
 					}
 					$result['displayName'] = $userDisplayName;
+				}
+
+				if (isset($generated[$userId])) {
+					$result['k4GeneratedAvatar'] = $generated[$userId] === 'true';
+					$result['k4AvatarVersion'] = $versions[$userId] ?? '0';
 				}
 
 				if (isset($statuses[$userId])) {
