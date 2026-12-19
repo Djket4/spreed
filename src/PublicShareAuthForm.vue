@@ -7,7 +7,7 @@
 import { getRequestToken } from '@nextcloud/auth'
 import { loadState } from '@nextcloud/initial-state'
 import { getLanguage, t } from '@nextcloud/l10n'
-import { useMediaQuery, useWindowSize } from '@vueuse/core'
+import { useMediaQuery } from '@vueuse/core'
 import { computed, ref, watchEffect } from 'vue'
 import NcButton from '@nextcloud/vue/components/NcButton'
 import NcGuestContent from '@nextcloud/vue/components/NcGuestContent'
@@ -25,12 +25,26 @@ const requestToken = getRequestToken()
 const password = ref('')
 const phone = useMediaQuery('(max-width: 500px)')
 const compactCopy = computed(() => phone.value && getLanguage().startsWith('ru'))
-const { height } = useWindowSize({ type: 'visual' })
+// iOS can pan the visual viewport as well as shrink it when the keyboard opens.
 watchEffect((cleanup) => {
-	if (phone.value) {
-		document.body.style.setProperty('--k7-auth-height', height.value + 'px')
-		cleanup(() => document.body.style.removeProperty('--k7-auth-height'))
+	const viewport = window.visualViewport
+	if (!phone.value || !viewport) {
+		return
 	}
+	const style = document.body.style
+	const align = () => {
+		style.setProperty('--k7-auth-height', viewport.height + 'px')
+		style.setProperty('--k7-auth-top', Math.max(0, viewport.offsetTop) + 'px')
+	}
+	align()
+	viewport.addEventListener('resize', align)
+	viewport.addEventListener('scroll', align)
+	cleanup(() => {
+		viewport.removeEventListener('resize', align)
+		viewport.removeEventListener('scroll', align)
+		style.removeProperty('--k7-auth-height')
+		style.removeProperty('--k7-auth-top')
+	})
 })
 </script>
 
@@ -88,6 +102,11 @@ watchEffect((cleanup) => {
 @media (max-width: 500px) {
 	body#body-login:has(#talk-guest-auth) {
 		.wrapper {
+			position: fixed;
+			top: var(--k7-auth-top, 0px);
+			inset-inline: 0;
+			height: var(--k7-auth-height, 100dvh);
+			overflow-y: auto;
 			width: 100%;
 			max-width: 452px;
 			padding: 12px clamp(9px, 4vw, 16px);
