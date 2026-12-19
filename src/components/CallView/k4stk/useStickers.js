@@ -22,13 +22,15 @@ function lsGet() {
 	}
 }
 
+const savedTtl = lsGet()
 export const state = reactive({
 	mine: null, // { k, id, until } until=0: пока не уберу
 	peers: {}, // sessionId -> { k, id, until }
 	open: false, // вкладка «Гифки» в боковой панели открыта (ставит RightSidebar)
 	hpb: false, // сигналинг HPB доступен
 	sid: '', // мой sessionId
-	ttl: TTLS.includes(lsGet()) ? lsGet() : 3, // «Держать», секунды; по умолчанию 3 (владелец 11.11)
+	ttl: TTLS.includes(savedTtl) ? savedTtl : 3,
+	phoneTtl: TTLS.includes(savedTtl) ? savedTtl : 5,
 	p: 0, // 0..1 — сколько прошло (кольцо на кнопке)
 })
 if (typeof window !== 'undefined') {
@@ -42,6 +44,7 @@ export const canUse = () => state.hpb && canDraw()
  */
 export function setTtl(s) {
 	state.ttl = s
+	state.phoneTtl = s
 	try {
 		localStorage.setItem('k4stk.ttl', String(s))
 	} catch (e) {
@@ -96,8 +99,9 @@ export function clear(send = true) {
  *
  * @param {string} k 'g' | 's'
  * @param {string} id id из каталога
+ * @param {boolean} phone respect the exact duration shown on the phone
  */
-export function pick(k, id) {
+export function pick(k, id, phone = false) {
 	if (!find(k, id) || !canUse()) {
 		return
 	}
@@ -106,7 +110,9 @@ export function pick(k, id) {
 	}
 	clearTimeout(myTimer)
 	clearInterval(tick)
-	const ms = state.ttl && Math.max(state.ttl, LONG[id] || 0) * 1000 // не короче одного проигрывания гифки
+	// Only the desktop sidebar extends short timers to one complete loop.
+	const seconds = phone ? state.phoneTtl : state.ttl && Math.max(state.ttl, LONG[id] || 0)
+	const ms = seconds * 1000
 	state.mine = { k, id, until: ms ? Date.now() + ms : 0 }
 	state.p = 0
 	if (ms) {

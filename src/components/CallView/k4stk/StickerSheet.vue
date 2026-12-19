@@ -5,8 +5,8 @@
 
 <template>
 	<!-- ket4tec (владелец 11.11): гифки и стикеры — вкладка боковой панели рядом с «Участниками», камеры не перекрывает -->
-	<section class="k4stk-sheet" aria-label="Гифки и стикеры">
-		<header class="k4stk-head">
+	<section class="k4stk-sheet" :class="{ 'k4stk-phone': phoneTab }" aria-label="Гифки и стикеры">
+		<header v-if="!phoneTab" class="k4stk-head">
 			<div class="k4stk-tabs" role="tablist">
 				<button
 					v-for="t in TABS"
@@ -29,7 +29,7 @@
 			</button>
 		</header>
 
-		<label class="k4stk-search">
+		<label v-if="!phoneTab || expanded" class="k4stk-search">
 			<svg
 				viewBox="0 0 24 24"
 				width="18"
@@ -54,7 +54,7 @@
 				@keydown.enter.prevent="$event.target.blur()">
 		</label>
 
-		<div class="k4stk-chips">
+		<div v-if="!phoneTab" class="k4stk-chips">
 			<button
 				v-for="c in chips"
 				:key="c"
@@ -65,7 +65,7 @@
 			</button>
 		</div>
 
-		<div v-if="tab === 's'" class="k4stk-packs">
+		<div v-if="tab === 's' && (!phoneTab || expanded)" class="k4stk-packs">
 			<button
 				v-for="p in PACKS"
 				:key="p.id"
@@ -80,7 +80,7 @@
 
 		<div ref="scroller" class="k4stk-body">
 			<template v-if="tab === 'g'">
-				<div v-if="cols[0].length + cols[1].length" class="k4stk-masonry">
+				<div v-if="cols[0].length" class="k4stk-masonry">
 					<div v-for="(col, i) in cols" :key="i">
 						<button
 							v-for="g in col"
@@ -138,15 +138,25 @@
 		<!-- div, не footer: у гостя ядро (#body-public footer) делает footer плавающим на всю ширину окна (NAS_CLOUD#149) -->
 		<div class="k4stk-foot">
 			<!-- п.20: «Держать» без контекста непонятно -->
-			<span class="k4stk-cap">Сколько показывать на плитке</span>
+			<div v-if="phoneTab" class="k4stk-duration">
+				<span>На моей плитке</span>
+				<button
+					v-if="state.mine"
+					type="button"
+					class="k4stk-clear"
+					@click="clear()">
+					Убрать
+				</button>
+			</div>
+			<span v-else class="k4stk-cap">Сколько показывать на плитке</span>
 			<div class="k4stk-ttl">
 				<button
 					v-for="t in TTL"
 					:key="t.s"
 					type="button"
 					:data-ttl="t.s"
-					:aria-pressed="state.ttl === t.s"
-					:class="{ on: state.ttl === t.s }"
+					:aria-pressed="duration === t.s"
+					:class="{ on: duration === t.s }"
 					@click="setTtl(t.s)">
 					{{ t.name }}
 				</button>
@@ -156,18 +166,25 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useSidebarStore } from '../../../stores/sidebar.ts'
 import { CHIPS_GIF, CHIPS_STK, GIFS, hit, ITEMS, PACKS } from './catalog.js'
 import { clear, pick, setTtl, state } from './useStickers.js'
 
+const props = defineProps({
+	phoneTab: { type: String, default: '' },
+	expanded: Boolean,
+})
+const emit = defineEmits(['choose'])
+const duration = computed(() => props.phoneTab ? state.phoneTtl : state.ttl)
 const sidebarStore = useSidebarStore()
 
 const TABS = [{ k: 'g', name: 'Гифки' }, { k: 's', name: 'Стикеры' }]
 const TTL = [{ s: 3, name: '3 с' }, { s: 5, name: '5 с' }, { s: 10, name: '10 с' }, { s: 0, name: 'До отмены' }]
 const nz = (x) => x.replace(/️/g, '').toLowerCase()
 
-const tab = ref('g')
+const tab = ref(props.phoneTab || 'g')
+const scroller = ref(null)
 const q = ref('')
 const pack = ref(PACKS[0].id)
 const chips = computed(() => (tab.value === 'g' ? CHIPS_GIF : CHIPS_STK))
@@ -180,11 +197,27 @@ function setTab(k) {
 	q.value = ''
 }
 
+watch(() => props.phoneTab, setTab)
+watch(() => props.expanded, (expanded) => {
+	if (!expanded) {
+		q.value = ''
+	}
+})
+watch([tab, q, pack], () => {
+	if (scroller.value) {
+		scroller.value.scrollTop = 0
+	}
+})
+
 // Гифки: две колонки по реальным пропорциям (кладём в самую низкую)
 const cols = computed(() => {
+	const items = GIFS.map(([id]) => ITEMS[id]).filter((g) => hit(q.value, g.tx))
+	if (props.phoneTab) {
+		return [items]
+	}
 	const c = [[], []]
 	const h = [0, 0]
-	GIFS.map(([id]) => ITEMS[id]).filter((g) => hit(q.value, g.tx)).forEach((g) => {
+	items.forEach((g) => {
 		const i = h[0] <= h[1] ? 0 : 1
 		c[i].push(g)
 		h[i] += g.h / g.w
@@ -204,32 +237,74 @@ const sections = computed(() => PACKS
  * @param {string} id id из каталога
  */
 function choose(k, id) {
-	pick(k, id)
-	if (window.matchMedia('(max-width: 512px)').matches) {
+	pick(k, id, !!props.phoneTab)
+	if (props.phoneTab) {
+		emit('choose')
+	} else if (window.matchMedia('(max-width: 512px)').matches) {
 		sidebarStore.hideSidebar()
 	}
 }
 
-// Превью играют, только пока видны
+// Keep only one row of active decoders on phones, even with the whole catalogue open.
+const visible = new Set()
 let io = null
+let refreshTimer
+
 /**
- *
+ * @param {HTMLVideoElement} video preview leaving the active set
  */
-function getIo() {
-	return io || (io = new IntersectionObserver((es) => es.forEach((e) => {
-		const v = e.target
-		if (e.isIntersecting) {
-			v.getAttribute('src') || (v.src = v.dataset.src)
-			v.play().catch(() => {})
-		} else {
-			v.pause()
+function stopPreview(video) {
+	if (video.hasAttribute('src')) {
+		video.pause()
+		if (props.phoneTab) {
+			video.classList.remove('pl')
+			video.removeAttribute('src')
+			video.load()
 		}
-	}), { rootMargin: '120px 0px' }))
+	}
 }
-onBeforeUnmount(() => io?.disconnect())
+
+/** Defer starting previews during a swipe or a quick switch to reactions. */
+function playVisible() {
+	let remaining = props.phoneTab ? 4 : Infinity
+	for (const video of visible) {
+		if (remaining-- > 0) {
+			video.getAttribute('src') || (video.src = video.dataset.src)
+			if (video.paused) {
+				video.play().catch(() => {})
+			}
+		} else {
+			stopPreview(video)
+		}
+	}
+}
+
+/** Observe catalogue items independently of the call videos. */
+function getIo() {
+	return io || (io = new IntersectionObserver((entries) => {
+		for (const { target, isIntersecting, intersectionRatio } of entries) {
+			if (isIntersecting && (!props.phoneTab || intersectionRatio >= 0.4)) {
+				visible.add(target)
+			} else {
+				visible.delete(target)
+				stopPreview(target)
+			}
+		}
+		clearTimeout(refreshTimer)
+		refreshTimer = setTimeout(playVisible, props.phoneTab ? 120 : 0)
+	}, props.phoneTab ? { threshold: 0.4 } : { rootMargin: '120px 0px' }))
+}
+onBeforeUnmount(() => {
+	clearTimeout(refreshTimer)
+	io?.disconnect()
+})
 const vVisible = {
 	mounted: (el) => getIo().observe(el),
-	unmounted: (el) => io?.unobserve(el),
+	beforeUnmount(el) {
+		io?.unobserve(el)
+		visible.delete(el)
+		stopPreview(el)
+	},
 }
 const vK4vis = vVisible
 </script>
@@ -414,6 +489,56 @@ const vK4vis = vVisible
 		> .k4stk-cap { flex: 1 0 100%; padding-inline-start: 4px; text-transform: none; letter-spacing: 0; font-size: 13px; font-weight: 600; }
 		box-shadow: 0 -1px 0 var(--k7-line, #ffffff12);
 		.k4stk-ttl { height: 40px; button { font-size: 13px; } }
+	}
+}
+
+.k4stk-sheet.k4stk-phone {
+	min-height: 0;
+	padding: 0;
+	color: var(--k7-fg);
+
+	.k4stk-search { height: 44px; margin: 0 0 8px; border-radius: 15px; background: var(--k7-bg3); box-shadow: none; }
+	.k4stk-body { scrollbar-width: none; touch-action: pan-y; }
+	.k4stk-masonry { display: block; }
+	.k4stk-masonry > div, .k4stk-grid {
+		display: grid;
+		grid-template-columns: repeat(4, minmax(0, 1fr));
+		gap: 6px;
+	}
+	.k4stk-item {
+		width: 100%;
+		min-width: 0;
+		min-height: 0;
+		margin: 0;
+		aspect-ratio: 1 !important;
+		border-radius: 14px;
+		background: var(--k7-bg3);
+		overflow: hidden;
+	}
+	.k4stk-gif :is(img, video) { object-fit: cover; }
+	.k4stk-foot { padding: 0; margin: 8px 0 0; box-shadow: none; gap: 6px; }
+	.k4stk-duration {
+		display: flex;
+		flex: 1 0 100%;
+		align-items: center;
+		justify-content: space-between;
+		height: 20px;
+		font-size: 13px;
+		color: var(--k7-fg2);
+	}
+	.k4stk-clear { min-height: 0; height: 26px; padding: 0 6px; color: var(--k7-acc); background: transparent; font-size: 14px; }
+	.k4stk-ttl {
+		padding: 0;
+		gap: 4px;
+		background: transparent;
+		button {
+			min-width: 0;
+			min-height: 0;
+			padding: 0;
+			background: var(--k7-bg3);
+			&:last-child { flex: 1.55; }
+			&.on { color: var(--k7-acc); background: var(--k7-bg3); box-shadow: inset 0 0 0 1.5px currentColor; }
+		}
 	}
 }
 </style>

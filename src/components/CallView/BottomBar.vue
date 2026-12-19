@@ -105,6 +105,16 @@ function k4DrawTap() {
 const isTouch = typeof window !== 'undefined' && window.matchMedia?.('(hover: none) and (pointer: coarse)').matches
 // ket4tec: k4stk. Кнопка «Гифки и стикеры»: только с HPB и по правилу рисования (гости — как в k4draw)
 const k4stkBtn = computed(() => !isSidebar && (k4draw.gd, k4stkCan()))
+const compactCall = useMediaQuery('(max-width: 500px)')
+const phoneExpressions = computed(() => k4stkBtn.value && compactCall.value)
+const sheetHeight = ref(0)
+watch([sheetHeight, bottomBar], ([height, bar], _, onCleanup) => {
+	const container = bar?.closest<HTMLElement>('#call-container')
+	if (container && height) {
+		container.style.setProperty('--k7-sheet-height', height + 'px')
+		onCleanup(() => container.style.removeProperty('--k7-sheet-height'))
+	}
+})
 const sidebarStore = useSidebarStore()
 /** ket4tec (владелец 11.11): кнопка открывает вкладку «Гифки» боковой панели; открыта — закрывает */
 function k4stkToggle() {
@@ -579,7 +589,7 @@ function setCallLayout(layout: CallLayout) {
 
 			<!-- ket4tec: k4stk -->
 			<NcButton
-				v-if="k4stkBtn"
+				v-if="k4stkBtn && !phoneExpressions"
 				class="k4stk-btn"
 				:class="{ 'k4stk-on': k4stk.mine }"
 				:aria-pressed="k4stk.open"
@@ -700,7 +710,9 @@ function setCallLayout(layout: CallLayout) {
 				v-if="!isSidebar"
 				:token="token"
 				:localMediaModel="localMediaModel"
-				:localCallParticipantModel="localCallParticipantModel" />
+				:localCallParticipantModel="localCallParticipantModel"
+				:phoneExpressions="phoneExpressions"
+				@sheetResize="sheetHeight = $event" />
 
 			<div
 				v-if="!isSidebar && isLiveTranscriptionSupported && !hidingList.liveTranscription"
@@ -874,9 +886,9 @@ function setCallLayout(layout: CallLayout) {
 :global(.k4-face-pop__hint) { margin: 4px 0 0; color: var(--color-text-maxcontrast); font-size: var(--font-size-small, 13px); }
 
 // ket4tec: k4stk. Кольцо таймера на кнопке
-.bottom-bar .k4stk-btn.button-vue { position: relative; }
-.bottom-bar .k4stk-btn.button-vue :deep(.button-vue__icon) { position: static; }
-.k4stk-ring {
+.bottom-bar :deep(.k4stk-btn.button-vue) { position: relative; }
+.bottom-bar :deep(.k4stk-btn.button-vue .button-vue__icon) { position: static; }
+.bottom-bar :deep(.k4stk-ring) {
 	position: absolute;
 	inset: 0;
 	border-radius: 50%;

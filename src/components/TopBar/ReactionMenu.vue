@@ -9,7 +9,7 @@ import type { LocalCallParticipantModel, LocalMediaModel } from '../../types/ind
 import { emit } from '@nextcloud/event-bus'
 import { t } from '@nextcloud/l10n'
 import { useHotKey } from '@nextcloud/vue/composables/useHotKey'
-import { computed, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useStore } from 'vuex'
 import NcActionButton from '@nextcloud/vue/components/NcActionButton'
 import NcActionButtonGroup from '@nextcloud/vue/components/NcActionButtonGroup'
@@ -20,11 +20,13 @@ import NcButton from '@nextcloud/vue/components/NcButton'
 import IconEmoticonOutline from 'vue-material-design-icons/EmoticonOutline.vue'
 import IconHandBackLeft from 'vue-material-design-icons/HandBackLeft.vue'
 import IconHandBackLeftOutline from 'vue-material-design-icons/HandBackLeftOutline.vue'
+import PhoneExpressionSheet from '../CallView/k4stk/PhoneExpressionSheet.vue'
 import { CONVERSATION, PARTICIPANT } from '../../constants.ts'
 import { getTalkConfig } from '../../services/CapabilitiesManager.ts'
 import { useActorStore } from '../../stores/actor.ts'
 import { useBreakoutRoomsStore } from '../../stores/breakoutRooms.ts'
 import { useParticipantActivityStore } from '../../stores/participantActivity.ts'
+import { state as stickers } from '../CallView/k4stk/useStickers.js'
 
 const props = defineProps<{
 	/* The conversation token */
@@ -33,7 +35,27 @@ const props = defineProps<{
 	localMediaModel: LocalMediaModel
 	/* Signaling participant model */
 	localCallParticipantModel: LocalCallParticipantModel
+	phoneExpressions?: boolean
 }>()
+
+const notify = defineEmits<{ sheetResize: [height: number] }>()
+const sheetOpen = ref(false)
+watch(() => props.phoneExpressions, () => {
+	sheetOpen.value = false
+})
+watch(sheetOpen, (open, _, onCleanup) => {
+	if (!open) {
+		notify('sheetResize', 0)
+		return
+	}
+	const closeOutside = (event: Event) => {
+		if (event.target instanceof Element && !event.target.closest('.k7-expression-sheet, .k7-expression-trigger')) {
+			sheetOpen.value = false
+		}
+	}
+	document.addEventListener('click', closeOutside, true)
+	onCleanup(() => document.removeEventListener('click', closeOutside, true))
+})
 
 const actorStore = useActorStore()
 const breakoutRoomsStore = useBreakoutRoomsStore()
@@ -165,9 +187,35 @@ watch(() => props.localMediaModel.attributes.speaking, (speaking: boolean) => {
 </script>
 
 <template>
+	<template v-if="phoneExpressions">
+		<NcButton
+			class="k7-expression-trigger k4stk-btn"
+			:class="{ 'k4stk-on': sheetOpen || stickers.mine || isHandRaised }"
+			:style="{ '--p': stickers.p }"
+			variant="tertiary"
+			aria-label="GIF, стикеры и реакции"
+			aria-haspopup="dialog"
+			:aria-expanded="sheetOpen"
+			@click="sheetOpen = !sheetOpen">
+			<template #icon>
+				<span v-if="stickers.mine?.until" class="k4stk-ring" />
+				<IconHandBackLeft v-if="isHandRaised" :size="20" />
+				<IconEmoticonOutline v-else :size="20" />
+			</template>
+		</NcButton>
+		<Teleport v-if="sheetOpen" to="body">
+			<PhoneExpressionSheet
+				:reactions="supportedReactions"
+				:handRaised="isHandRaised"
+				@reaction="throttledSendReaction"
+				@hand="toggleHandRaised"
+				@resize="notify('sheetResize', $event)"
+				@close="sheetOpen = false" />
+		</Teleport>
+	</template>
 	<!-- ket4tec (NAS_CLOUD#264): рука поднята — отдельная кнопка на панели, повторное нажатие опускает -->
 	<NcButton
-		v-if="isHandRaised"
+		v-else-if="isHandRaised"
 		class="reaction k7-hand k7-hand-on"
 		variant="primary"
 		:title="raiseHandButtonLabel"
