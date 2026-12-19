@@ -42,13 +42,19 @@ document.documentElement.classList.add('k7f')
 		const bar = document.querySelector('.top-bar--in-call')
 		const box = document.getElementById('call-container')
 		const stack = document.getElementById('k7-toasts')
+		const sidebar = document.querySelector('.active-tab-k4-stickers .k4stk-sheet:not(.k4stk-phone)')?.closest('.app-sidebar')
+		if (sidebar) {
+			root.style.setProperty('--k7-catalogue-sidebar-width', Math.ceil(window.innerWidth - sidebar.getBoundingClientRect().left) + 'px')
+		} else {
+			root.style.removeProperty('--k7-catalogue-sidebar-width')
+		}
 		for (const el of watched) {
 			if (!el.isConnected) {
 				ro.unobserve(el)
 				watched.delete(el)
 			}
 		}
-		for (const el of [bar, stack]) {
+		for (const el of [bar, stack, sidebar]) {
 			if (el && !watched.has(el)) {
 				watched.add(el)
 				ro.observe(el)

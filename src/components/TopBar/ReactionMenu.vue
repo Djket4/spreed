@@ -27,6 +27,7 @@ import { useActorStore } from '../../stores/actor.ts'
 import { useBreakoutRoomsStore } from '../../stores/breakoutRooms.ts'
 import { useParticipantActivityStore } from '../../stores/participantActivity.ts'
 import { state as stickers } from '../CallView/k4stk/useStickers.js'
+import { isOutsideExpressionSheet } from './expressionClickOutside.ts'
 
 const props = defineProps<{
 	/* The conversation token */
@@ -49,7 +50,7 @@ watch(sheetOpen, (open, _, onCleanup) => {
 		return
 	}
 	const closeOutside = (event: Event) => {
-		if (event.target instanceof Element && !event.target.closest('.k7-expression-sheet, .k7-expression-trigger')) {
+		if (isOutsideExpressionSheet(event.target)) {
 			sheetOpen.value = false
 		}
 	}

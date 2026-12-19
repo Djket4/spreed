@@ -832,3 +832,14 @@ html body .toastify.k7-toast-native .toast-close::before { background-image: non
 		}
 	}
 }
+
+// Keep call notices accessible without covering catalogue controls.
+html.k7f.k7f body:has(.k7-expression-sheet.is-expanded) #k7-toasts.k7-toasts {
+	top: calc(max(5px, env(safe-area-inset-top), var(--k7-vv-top, 0px)) + 76px) !important;
+	inset-inline: 0 !important;
+}
+@media (min-width: 701px) {
+	html.k7f body:has(.active-tab-k4-stickers .k4stk-sheet:not(.k4stk-phone)) #k7-toasts.k7-toasts {
+		inset-inline-end: var(--k7-catalogue-sidebar-width, 0px) !important;
+	}
+}

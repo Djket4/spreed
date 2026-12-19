@@ -40,6 +40,34 @@ describe('phone expression sheet', () => {
 		expect(tabs[1].attributes('aria-selected')).toBe('true')
 	})
 
+	test('reserves notice space only while expanded and updates when notices change', async () => {
+		const stack = document.createElement('div')
+		stack.id = 'k7-toasts'
+		document.body.append(stack)
+		let height = 60
+		stack.getBoundingClientRect = () => ({ height })
+		let update
+		vi.stubGlobal('ResizeObserver', class {
+			constructor(callback) { update = callback }
+			observe() {}
+			disconnect() {}
+		})
+		try {
+			open()
+			await nextTick()
+			await nextTick()
+			expect(wrapper.element.style.getPropertyValue('--k7-expression-toast-space')).toBe('68px')
+			await wrapper.get('.k7-expression-expand').trigger('click')
+			expect(wrapper.element.style.getPropertyValue('--k7-expression-toast-space')).toBe('0px')
+			height = 100
+			update()
+			await wrapper.get('.k7-expression-expand').trigger('click')
+			expect(wrapper.element.style.getPropertyValue('--k7-expression-toast-space')).toBe('108px')
+		} finally {
+			stack.remove()
+		}
+	})
+
 	test('uses supported reactions and allows lowering a raised hand', async () => {
 		open()
 		await wrapper.findAll('[role=tab]')[2].trigger('click')
