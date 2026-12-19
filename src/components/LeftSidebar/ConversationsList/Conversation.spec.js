@@ -113,7 +113,7 @@ describe('ConversationItem.vue', () => {
 		expect(icon.props('hideCall')).toStrictEqual(false)
 	})
 
-	describe('displayed subname', () => {
+	describe('conversation preview', () => {
 		/**
 		 * @param {object} item Conversation data
 		 * @param {string} expectedText Expected subname of the conversation item
@@ -123,9 +123,9 @@ describe('ConversationItem.vue', () => {
 			const wrapper = mountConversation(isSearchResult)
 			await flushPromises()
 
-			const el = wrapper.find('.conversation__subname')
-			expect(el.exists()).toBeTruthy()
-			expect(el.text()).toMatch(expectedText)
+			expect(wrapper.find('.conversation__subname').exists()).toBe(false)
+			const { actor, message } = wrapper.vm.conversationInformation
+			expect(`${actor || ''}${message}`).toBe(expectedText)
 			return wrapper
 		}
 
@@ -216,7 +216,7 @@ describe('ConversationItem.vue', () => {
 				},
 			}
 			const wrapper = await testConversationLabel(item, 'Alice:filename.jpg')
-			expect(wrapper.findComponent(IconFileOutline).exists()).toBeTruthy()
+			expect(wrapper.vm.conversationInformation.icon).toBe(IconFileOutline)
 		})
 
 		test('hides subname for sensitive conversations', () => {
