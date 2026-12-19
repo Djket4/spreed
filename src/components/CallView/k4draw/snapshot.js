@@ -234,7 +234,7 @@ export async function shoot(token, btn = null, quiet = false) {
 		const id = res.data?.ocs?.data?.id
 		sendSnap(snap.n + 1)
 		const link = id && !amGuest() ? generateUrl('/f/{id}', { id }) : ''
-		showSuccess(link ? 'Сохранено · открыть' : 'Сохранено', link ? { onClick: () => window.open(link, '_blank', 'noopener') } : {})
+		showSuccess(quiet ? 'Доска сохранена в папке «Снимки»' : (link ? 'Сохранено · открыть' : 'Сохранено'), !quiet && link ? { onClick: () => window.open(link, '_blank', 'noopener') } : {})
 		return true
 	} catch (e) {
 		console.error('k4draw shoot', e)

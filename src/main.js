@@ -3,8 +3,10 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
+/* eslint-disable perfectionist/sort-imports -- Install touch key hints before importing components. */
 import './utils/k7NoKeyHints.js'
 import { getCSPNonce } from '@nextcloud/auth'
+/* eslint-enable perfectionist/sort-imports */
 import { emit, subscribe } from '@nextcloud/event-bus'
 import { generateFilePath } from '@nextcloud/router'
 import { createApp, reactive } from 'vue'
@@ -30,6 +32,7 @@ document.documentElement.classList.add('k7f')
 {
 	const root = document.documentElement
 	const landscapePhone = window.matchMedia('(max-height: 500px) and (orientation: landscape)') // там своя раскладка (k7call.scss)
+	const portraitPhone = window.matchMedia('(max-width: 500px) and (orientation: portrait)')
 	const twoToastHeight = 112 // Two 52px notifications and the 8px stack gap.
 	const toastRowMinWidth = 624 // 385px request, 231px notice and an 8px gap.
 	const watched = new Set()
@@ -93,14 +96,21 @@ document.documentElement.classList.add('k7f')
 			}
 			return
 		}
-		const bottom = bar.getBoundingClientRect().bottom
-		// пока видна хоть одна плашка — полоса сразу под две (52 + 8 + 52), чтобы плитки не меняли размер на второй; выше — по факту
-		const shown = stack ? [...stack.children].some((e) => e.offsetHeight) : false
-		const stackH = Math.max(shown ? twoToastHeight : 52, stack ? stack.getBoundingClientRect().height : 0)
-		root.style.setProperty('--k7-toast-top', Math.round(bottom + 8) + 'px')
-		root.style.setProperty('--k7-call-top', Math.round(bottom - box.getBoundingClientRect().top + 8 + stackH + 8) + 'px')
-		root.style.setProperty('--k7-call-top0', Math.round(bottom - box.getBoundingClientRect().top + 8) + 'px') // без полосы плашек: «один в звонке» — плашка поверх, сцена не ездит (#172)
-		root.style.setProperty('--k7-stack-bottom', Math.round(bottom + 8 + stackH + 8) + 'px') // верх окон на телефоне (k7ui.scss)
+		const { top, bottom } = bar.getBoundingClientRect()
+		const boxTop = box.getBoundingClientRect().top
+		const stackHeight = stack?.getBoundingClientRect().height ?? 0
+		// In portrait a short toast temporarily takes the header slot. Reserve
+		// extra space only for tall requests (e.g. the unmute prompt) or a stack.
+		const compact = portraitPhone.matches
+		const toastTop = compact ? Math.max(boxTop, top - 4) : bottom + 8
+		const sceneTop = bottom + (compact ? 12 : 8)
+		const stackBottom = compact
+			? Math.max(sceneTop, toastTop + stackHeight + 8)
+			: toastTop + Math.max(stackHeight ? twoToastHeight : 52, stackHeight) + 8
+		root.style.setProperty('--k7-toast-top', Math.round(toastTop) + 'px')
+		root.style.setProperty('--k7-call-top', Math.round(stackBottom - boxTop) + 'px')
+		root.style.setProperty('--k7-call-top0', Math.round(sceneTop - boxTop) + 'px')
+		root.style.setProperty('--k7-stack-bottom', Math.round(stackBottom) + 'px')
 		// ket4tec (NAS_CLOUD#172, iPhone владельца 16.11): один в звонке — своя камера самым большим квадратом между «Отправить ссылку»
 		// и панелью. Отступы по факту: на iPhone шапка выше, и постоянные 170/96 px оставляли плитку ~130 px
 		const link = box.classList.contains('k7-alone') && box.querySelector('.empty-call-view__link')
@@ -128,7 +138,11 @@ document.documentElement.classList.add('k7f')
 	const setGap = () => {
 		// --k7-vh — высота области fixed-слоёв: в iOS 26 Safari 100dvh больше неё (считает и место под панелью), шторка уходила под панель
 		root.style.setProperty('--k7-vh', `${window.innerHeight}px`)
-		const gap = Math.max(0, Math.round(window.innerHeight - (vv ? vv.height + vv.offsetTop : window.innerHeight)))
+		const visibleHeight = vv?.height ?? window.innerHeight
+		const visibleTop = Math.max(0, vv?.offsetTop ?? 0)
+		root.style.setProperty('--k7-vv-height', `${visibleHeight}px`)
+		root.style.setProperty('--k7-vv-top', `${visibleTop}px`)
+		const gap = Math.max(0, Math.round(window.innerHeight - visibleHeight - visibleTop))
 		root.style.setProperty('--k7-vv-gap', `${gap}px`)
 		// NAS_CLOUD#567: keyboard-sized gaps are only used by call sheets while editing a field.
 		root.style.setProperty('--k7-call-sheet-gap', `${ios && gap > iosPillHeight ? 0 : gap}px`)
@@ -140,7 +154,9 @@ document.documentElement.classList.add('k7f')
 	vv?.addEventListener('resize', setGap)
 	vv?.addEventListener('scroll', setGap)
 	window.addEventListener('resize', setGap)
-	if (ios) root.classList.add('k7-ios-bar')
+	if (ios) {
+		root.classList.add('k7-ios-bar')
+	}
 }
 
 if (!IS_DESKTOP) {

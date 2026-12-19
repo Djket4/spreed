@@ -5,7 +5,7 @@
 
 <script setup lang="ts">
 import { t } from '@nextcloud/l10n'
-import { computed, h } from 'vue'
+import { computed, h, nextTick, ref } from 'vue'
 import NcIconSvgWrapper from '@nextcloud/vue/components/NcIconSvgWrapper'
 import NcSelect from '@nextcloud/vue/components/NcSelect'
 import IconMicrophoneOutline from 'vue-material-design-icons/MicrophoneOutline.vue'
@@ -42,6 +42,37 @@ const deviceOptions = computed<NcSelectOption[]>(() => {
 	}
 	return [...kindDevices, { id: null, label: t('spreed', 'None') }]
 })
+const wheelOpen = ref(false)
+const draftIndex = ref(0)
+const wheel = ref<HTMLElement | null>(null)
+const deviceTitle = computed(() => props.kind === 'videoinput' ? 'Камера' : props.kind === 'audioinput' ? 'Микрофон' : 'Динамик')
+
+/** Center the pending choice without emitting intermediate scroll positions. */
+function scrollToDraft() {
+	wheel.value?.scrollTo({ top: draftIndex.value * 44, behavior: 'instant' })
+}
+/** Keep the active device until the user confirms a new one. */
+function openWheel() {
+	emit('refresh')
+	draftIndex.value = Math.max(0, deviceOptions.value.findIndex((option) => option.id === props.deviceId))
+	wheelOpen.value = true
+	nextTick(scrollToDraft)
+}
+/** Round the scroll offset to the nearest 44px row. */
+function onWheelScroll() {
+	if (wheel.value) {
+		draftIndex.value = Math.max(0, Math.min(deviceOptions.value.length - 1, Math.round(wheel.value.scrollTop / 44)))
+	}
+}
+/** Only the checkmark or Enter commits the pending choice. */
+function acceptWheel() {
+	const selected = deviceOptions.value[draftIndex.value]
+	if (selected) {
+		updateDeviceId(selected.id)
+	}
+	wheelOpen.value = false
+}
+
 const deviceOptionsAvailable = computed(() => deviceOptions.value.length > 1)
 
 const deviceIcon = computed(() => {
@@ -112,6 +143,14 @@ function updateDeviceId(deviceId: NcSelectOption['id']) {
 			class="media-devices-selector__icon"
 			:size="20" />
 
+		<button
+			class="media-devices-selector__mobile"
+			:aria-label="deviceTitle + ' — ' + (deviceSelectedOption?.label || deviceSelectorPlaceholder)"
+			type="button"
+			:disabled="!enabled || !deviceOptionsAvailable"
+			@click="openWheel">
+			{{ deviceSelectedOption?.label || deviceSelectorPlaceholder }} <span aria-hidden="true">⌄</span>
+		</button>
 		<NcSelect
 			v-model="deviceSelectedOption"
 			:inputId="`device-selector-${props.kind}`"
@@ -125,6 +164,50 @@ function updateDeviceId(deviceId: NcSelectOption['id']) {
 			@open="$emit('refresh')" />
 
 		<slot name="extraAction" />
+		<Teleport v-if="wheelOpen" to="body">
+			<div class="device-wheel-shade" @click="wheelOpen = false" />
+			<div
+				class="device-wheel"
+				role="dialog"
+				aria-modal="true"
+				:aria-label="deviceTitle"
+				@keydown.esc.stop="wheelOpen = false">
+				<div class="device-wheel__head">
+					<button type="button" aria-label="Отменить" @click="wheelOpen = false">
+						×
+					</button>
+					<strong>{{ deviceTitle }}</strong>
+					<label class="device-wheel__native">☷
+						<select v-model.number="draftIndex" :aria-label="`Системный список: ${deviceTitle}`" @change="scrollToDraft">
+							<option v-for="(option, index) in deviceOptions" :key="index" :value="index">{{ option.label }}</option>
+						</select>
+					</label>
+					<button type="button" aria-label="Готово" @click="acceptWheel">
+						✓
+					</button>
+				</div>
+				<div
+					ref="wheel"
+					class="device-wheel__rotor"
+					role="listbox"
+					:aria-label="deviceTitle"
+					tabindex="0"
+					@scroll.passive="onWheelScroll"
+					@keydown.up.prevent="draftIndex = Math.max(0, draftIndex - 1); scrollToDraft()"
+					@keydown.down.prevent="draftIndex = Math.min(deviceOptions.length - 1, draftIndex + 1); scrollToDraft()"
+					@keydown.enter.prevent="acceptWheel">
+					<button
+						v-for="(option, index) in deviceOptions"
+						:key="index"
+						type="button"
+						role="option"
+						:aria-selected="index === draftIndex"
+						@click="draftIndex = index; scrollToDraft()">
+						{{ option.label }}
+					</button>
+				</div>
+			</div>
+		</Teleport>
 	</div>
 </template>
 
@@ -153,5 +236,23 @@ function updateDeviceId(deviceId: NcSelectOption['id']) {
 		min-width: auto;
 		width: 20px;
 	}
+}
+
+.media-devices-selector__mobile { display: none; }
+@media (max-width: 500px) {
+	.media-devices-selector__mobile { display: flex; justify-content: space-between; align-items: center; width: 100%; min-height: 48px; padding: 0 16px 0 48px; border: 0; border-radius: 16px; background: var(--k7-bg3); color: var(--k7-fg); text-align: start; }
+	.media-devices-selector__mobile:disabled { opacity: .55; }
+	.media-devices-selector :deep(.v-select.select) { display: none !important; }
+	.device-wheel-shade { position: fixed; inset: 0; z-index: 100001; background: #0003; }
+	.device-wheel { position: fixed; z-index: 100002; inset: auto 14px max(14px, env(safe-area-inset-bottom)) 14px; padding: 12px 10px 8px; border-radius: 24px; background: var(--k7-bg2); color: var(--k7-fg); box-shadow: 0 8px 24px #0003; }
+	.device-wheel__head { display: flex; align-items: center; justify-content: center; gap: 8px; }
+	.device-wheel__head > button { border: 0; border-radius: 50%; width: 44px; height: 44px; font-size: 22px; background: var(--k7-bg3); color: var(--k7-fg); }
+	.device-wheel__head > button:first-child { margin-inline-end: auto; }
+	.device-wheel__head > button:last-child { margin-inline-start: auto; background: var(--k7-acc); color: white; }
+	.device-wheel__native { position: relative; color: var(--k7-acc); font-size: 22px; }
+	.device-wheel__native select { position: absolute; inset: 0; width: 100%; opacity: 0; }
+	.device-wheel__rotor { height: 220px; overflow-y: auto; padding: 88px 0; box-sizing: border-box; scroll-snap-type: y mandatory; scrollbar-width: none; overscroll-behavior: contain; }
+	.device-wheel__rotor > button { display: block; width: 100%; height: 44px; border: 0; border-radius: 12px; background: transparent; color: var(--k7-fg); scroll-snap-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.device-wheel__rotor > button[aria-selected="true"] { background: var(--k7-bg3); font-weight: 700; }
 }
 </style>

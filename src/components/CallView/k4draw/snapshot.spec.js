@@ -87,14 +87,14 @@ describe('shoot', () => {
 	})
 
 	test.each([
-		{ guest: true, quiet: true, toast: 'Сохранено' },
+		{ guest: true, quiet: true, toast: 'Доска сохранена в папке «Снимки»' },
 		{ guest: false, quiet: false, toast: 'Сохранено · открыть' },
 	])('saves without downloading for guest=$guest and quiet=$quiet', async ({ guest, quiet, toast }) => {
 		amGuest.mockReturnValue(guest)
 		axios.post.mockResolvedValueOnce(response)
 
 		await expect(shoot('room', null, quiet)).resolves.toBe(true)
-		expect(showSuccess).toHaveBeenCalledWith(toast, expect.any(Object))
+		expect(showSuccess).toHaveBeenCalledWith(toast, guest ? {} : expect.objectContaining({ onClick: expect.any(Function) }))
 		expect(download).not.toHaveBeenCalled()
 	})
 
