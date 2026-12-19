@@ -57,6 +57,72 @@ afterEach(() => {
 const stallCalls = () => calllog.mock.calls.filter(([k, d]) => k === 'framing_error' && /встал/.test(d.reason))
 
 describe('FaceFrame: сторож выхода', () => {
+	test('в фоне рисует прежнюю область и освобождает кадры при возврате', async () => {
+		ff.destroy()
+		let hidden = false
+		vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden)
+		let push
+		const cancel = vi.fn()
+		const stream = new ReadableStream({ start(c) { push = (frame) => c.enqueue(frame) }, cancel })
+		vi.stubGlobal('MediaStreamTrackProcessor', class {
+			readable = stream
+		})
+		try {
+			ff = new FaceFrame('call')
+			ff._setInputTrack('default', { id: 'camera', kind: 'video', enabled: true, readyState: 'live', addEventListener() {}, removeEventListener() {} })
+			await vi.advanceTimersByTimeAsync(2500)
+			const d = ff._digital
+			expect(d.published).toBe(true)
+			const draw = vi.spyOn(d.ctx, 'drawImage')
+			d.win = { cx: 0.25, cy: 0.5, zoom: 2 }
+			hidden = true
+			document.dispatchEvent(new Event('visibilitychange'))
+			const frame = { displayWidth: 640, displayHeight: 360, close: vi.fn() }
+			push(frame)
+			await vi.advanceTimersByTimeAsync(50)
+			expect(draw).toHaveBeenCalledWith(frame, 70, 90, 180, 180, 0, 0, d.canvas.width, d.canvas.height)
+			expect(frame.close).toHaveBeenCalledTimes(1)
+			expect(ff.getOutputTrack()).toBe(d.output)
+			hidden = false
+			document.dispatchEvent(new Event('visibilitychange'))
+			await vi.advanceTimersByTimeAsync(100)
+			expect(cancel).toHaveBeenCalledTimes(1)
+			expect(stream.locked).toBe(false)
+			expect(d.background).toBeNull()
+		} finally {
+			vi.unstubAllGlobals()
+		}
+	})
+
+	test('возврат сохраняет обрезку и повторное событие не дублирует колбэки', async () => {
+		ff.destroy()
+		let hidden = false
+		vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden)
+		const requestFrame = vi.fn((callback) => setTimeout(() => {
+			if (!hidden) callback(performance.now(), { mediaTime: performance.now() / 1000 })
+		}, 33))
+		vproto.requestVideoFrameCallback = requestFrame
+		vproto.cancelVideoFrameCallback = (id) => clearTimeout(id)
+		ff = new FaceFrame('call')
+		ff._setInputTrack('default', { id: 'cam', kind: 'video', enabled: true, readyState: 'live', addEventListener() {}, removeEventListener() {} })
+		await vi.advanceTimersByTimeAsync(2500)
+		const d = ff._digital
+		d.win = { cx: 0.25, cy: 0.5, zoom: 2 }
+		d.target = { ...d.win }
+		d.lastFace = performance.now()
+		hidden = true
+		document.dispatchEvent(new Event('visibilitychange'))
+		await vi.advanceTimersByTimeAsync(12000)
+		hidden = false
+		document.dispatchEvent(new Event('visibilitychange'))
+		requestFrame.mockClear()
+		document.dispatchEvent(new Event('visibilitychange'))
+		expect(requestFrame).not.toHaveBeenCalled()
+		await vi.advanceTimersByTimeAsync(100)
+		expect(d.target).toEqual({ cx: 0.25, cy: 0.5, zoom: 2 })
+		expect(d.win.cx).toBeCloseTo(0.25)
+	})
+
 	test('после фона заново запрашивает колбэки входа и пробы выхода', async () => {
 		ff.destroy()
 		let hidden = false
@@ -78,8 +144,10 @@ describe('FaceFrame: сторож выхода', () => {
 
 		for (let i = 0; i < 2; i++) {
 			hidden = true
+			const before = digital.frames
 			document.dispatchEvent(new Event('visibilitychange'))
 			await vi.advanceTimersByTimeAsync(12000)
+			expect(digital.frames).toBeGreaterThan(before)
 			const draws = digital.frames
 			const probeFrames = digital.outFrames
 			hidden = false

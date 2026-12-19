@@ -623,7 +623,7 @@ export default class FaceFrame extends TrackSinkSource {
 				try {
 					// ket4tec (NAS_CLOUD#160): было — рисовали на каждый колбэк (Safari: rVFC и rAF идут с частотой экрана, 57–60 к/с
 					// при камере 30); теперь рисуем только на новый кадр входа
-					if (this._isNewFrame(d, d.useRaf ? undefined : meta, cb)) {
+					if (!d.background && this._isNewFrame(d, d.useRaf ? undefined : meta, cb)) {
 						d.lastDraw = cb
 						this._renderFrame(d, cb)
 					}
@@ -663,11 +663,24 @@ export default class FaceFrame extends TrackSinkSource {
 		}, RVFC_WAIT_MS)
 		// После ухода в фон ожидающие колбэки кадров могут перестать вызываться.
 		// При возврате запрашиваем их заново и даём сторожу полный интервал проверки.
+		let wasHidden = document.hidden
 		d.handleVisible = () => {
-			if (document.hidden) {
+			if (document.hidden === wasHidden) {
 				return
 			}
+			wasHidden = document.hidden
+			if (document.hidden) {
+				if (this._inst === 'call' && d.published && !d.background) {
+					this._startBackground(d)
+				}
+				return
+			}
+			this._stopBackground(d)
 			d.startedAt = d.outAt = performance.now()
+			if (d.lastFace) {
+				d.lastFace = d.startedAt
+			}
+			d.lastTick = d.startedAt
 			d.lowSince = 0
 			if (!d.useRaf) {
 				video.cancelVideoFrameCallback?.(d.frameRequest)
@@ -1089,6 +1102,9 @@ export default class FaceFrame extends TrackSinkSource {
 		if (!d.published && d.frames >= MIN_FRAMES && this._probeOk(d)) {
 			d.published = true
 			this._setOutput(d.output)
+			if (this._inst === 'call' && document.hidden && !d.background) {
+				this._startBackground(d)
+			}
 		}
 
 		// детекция после отрисовки: кадр от неё не зависит
@@ -1115,12 +1131,67 @@ export default class FaceFrame extends TrackSinkSource {
 		}
 	}
 
+	// A hidden tab suspends rAF and video callbacks. Feed the same canvas from
+	// camera frames, keeping the last crop while face detection is paused.
+	async _startBackground(d) {
+		const bg = { win: { ...d.win } }
+		d.background = bg
+		const draw = (source, width, height) => {
+			if (d.background !== bg || !document.hidden || !width || !height) {
+				return
+			}
+			const { sx, sy, side } = squareRect(bg.win, width, height)
+			d.ctx.drawImage(source, sx, sy, side, side, 0, 0, d.canvas.width, d.canvas.height)
+			d.output.requestFrame?.()
+			d.frames++
+			d.fpsFrames++
+		}
+		if (window.MediaStreamTrackProcessor) {
+			try {
+				bg.reader = new window.MediaStreamTrackProcessor({ track: d.input, maxBufferSize: 1 }).readable.getReader()
+				while (d.background === bg) {
+					const { value, done } = await bg.reader.read()
+					if (done) {
+						break
+					}
+					try {
+						draw(value, value.displayWidth, value.displayHeight)
+					} finally {
+						value.close()
+					}
+				}
+			} catch {
+				// Some browsers only support track processing in a worker.
+			} finally {
+				bg.reader?.releaseLock()
+				bg.reader = null
+			}
+		}
+		if (d.background === bg) {
+			bg.timer = setInterval(() => {
+				if (d.video.readyState >= 2) {
+					draw(d.video, d.video.videoWidth, d.video.videoHeight)
+				}
+			}, 1000 / 15)
+		}
+	}
+
+	_stopBackground(d) {
+		const bg = d.background
+		if (bg) {
+			d.background = null
+			clearInterval(bg.timer)
+			bg.reader?.cancel().catch(() => {})
+		}
+	}
+
 	_stopDigital() {
 		const d = this._digital
 		if (!d) {
 			return
 		}
 		d.stopped = true
+		this._stopBackground(d)
 		this._lastWin = d.placed && d.lastFace ? { ...d.win } : null
 		clearTimeout(d.rvfcTimer)
 		clearTimeout(d.probeTimer)
