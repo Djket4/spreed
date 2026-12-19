@@ -6,6 +6,7 @@
 import util from 'util'
 import adapter from 'webrtc-adapter'
 import WildEmitter from 'wildemitter'
+import { SIMULCAST } from '../../../constants.ts'
 import { isSafari } from '../../browserCheck.ts'
 import { k4CapSimulcast } from '../../k4simulcast.js'
 
@@ -521,6 +522,14 @@ Peer.prototype.selectSimulcastStream = function(substream, temporal) {
 	if (this.substream === substream && this.temporal === temporal) {
 		return
 	}
+	clearTimeout(this.k4SimulcastRetry)
+	this.k4SimulcastRetry = null
+	// NAS_CLOUD#375: fast pinning can leave the subscriber at 270p even
+	// after HIGH was requested. Reassert once if the selection stays put.
+	const retryHigh = this.type === 'video' && this.receiverOnly
+		&& this.substream === SIMULCAST.LOW && substream === SIMULCAST.HIGH
+		&& this.k4LowSelectedAt !== undefined && Date.now() - this.k4LowSelectedAt < 2000
+	this.k4LowSelectedAt = substream === SIMULCAST.LOW ? Date.now() : undefined
 
 	console.debug('Changing simulcast stream', this.id, this, substream, temporal)
 	this.send('selectStream', {
@@ -529,6 +538,14 @@ Peer.prototype.selectSimulcastStream = function(substream, temporal) {
 	})
 	this.substream = substream
 	this.temporal = temporal
+	if (retryHigh) {
+		this.k4SimulcastRetry = setTimeout(() => {
+			this.k4SimulcastRetry = null
+			if (!this.closed && this.pc.signalingState !== 'closed' && this.pc.connectionState !== 'closed') {
+				this.send('selectStream', { substream: this.substream, temporal: this.temporal })
+			}
+		}, 1500)
+	}
 }
 
 Peer.prototype.handleMessage = function(message) {
@@ -679,6 +696,8 @@ Peer.prototype.icerestart = function() {
 }
 
 Peer.prototype.end = function() {
+	clearTimeout(this.k4SimulcastRetry)
+	this.k4SimulcastRetry = null
 	if (this.closed) {
 		return
 	}
