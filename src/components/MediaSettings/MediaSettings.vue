@@ -12,12 +12,12 @@
 		:noClose="hideCloseButton"
 		:closeOnClickOutside="isDialog && !hideCloseButton"
 		@close="handleDialogClose">
-		<div class="media-settings">
+		<div class="media-settings" :class="{ 'k7-mobile-entry': isPhone && isBeforeJoinCall && !k7MobileDevices, 'k7-mobile-devices': isPhone && (k7MobileDevices || isInCall) }">
 			<h2
 				v-if="isDialog"
 				:id="dialogHeaderId"
 				class="media-settings__title nc-dialog-alike-header">
-				{{ t('spreed', 'Check devices') }}
+				{{ isPhone ? (isBeforeJoinCall && !k7MobileDevices ? conversation.displayName : 'Устройства') : t('spreed', 'Check devices') }}
 			</h2>
 			<!-- Recording warning. ket4tec (NAS_CLOUD#289): только когда нужно согласие — без него войти нельзя; просто «записывается» не показываем -->
 			<NcNoteCard
@@ -152,12 +152,22 @@
 								</p>
 							</template>
 						</NcPopover>
+						<NcButton
+							v-if="isPhone && isBeforeJoinCall && !k7MobileDevices"
+							class="k7-open-devices"
+							variant="secondary"
+							@click="k7MobileDevices = true">
+							<template #icon>
+								<IconCogOutline :size="20" />
+							</template>
+							Устройства
+						</NcButton>
 					</div>
 				</div>
 				<div class="media-settings__settings">
 					<div class="media-settings__fields">
 						<!-- Tab panels -->
-						<MediaSettingsTabs v-model:active="tabContent" :tabs="tabs">
+						<MediaSettingsTabs v-show="!isPhone || !isBeforeJoinCall || k7MobileDevices" v-model:active="tabContent" :tabs="tabs">
 							<template #tab-panel:devices>
 								<MediaDevicesSelector
 									kind="audioinput"
@@ -207,7 +217,7 @@
 						<!-- Guest display name setting-->
 						<!-- ket4tec (NAS_CLOUD#161): до звонка имя — поле на странице; здесь только в звонке или если имя было пусто при открытии -->
 						<!-- #172: в звонке имени, «Придумать» и «Войти» нет — это проверка устройств, не вход -->
-						<SetGuestUsername v-if="isGuest && !isInCall && k4NameEmpty" compact />
+						<SetGuestUsername v-if="isGuest && !isInCall && (k4NameEmpty || (isPhone && isBeforeJoinCall))" v-show="!isPhone || !k7MobileDevices" compact />
 
 						<!-- ket4tec (NAS_CLOUD#156): «начать запись сразу» убрана у всех, isRecordingFromStart всегда false -->
 						<!-- Notify call option-->
@@ -222,7 +232,7 @@
 
 						<!-- ket4tec 9Б п.26: бледная кнопка без причины непонятна; имя ввели — подсказка прячется, но место держит (#172: превью не прыгает) -->
 						<p
-							v-if="isBeforeJoinCall && isGuest"
+							v-if="isBeforeJoinCall && isGuest && (!isPhone || !k7MobileDevices)"
 							class="k4-join-hint"
 							:style="guestNameStore.guestUserName.length ? { visibility: 'hidden' } : null"
 							:aria-hidden="guestNameStore.guestUserName.length ? 'true' : null">
@@ -235,13 +245,15 @@
 						class="action-button k4-apply"
 						:disabled="!showUpdateChangesButton"
 						:style="showUpdateChangesButton ? null : { visibility: 'hidden' }"
-						:aria-hidden="showUpdateChangesButton ? null : 'true'"
 						@click="closeModalAndApplySettings">
 						{{ isDeviceCheck ? t('spreed', 'Save') : t('spreed', 'Apply settings') }}
 					</NcButton>
+					<NcButton v-if="isPhone && isBeforeJoinCall && k7MobileDevices" class="k7-back-entry" @click="k7MobileDevices = false">
+						Готово
+					</NcButton>
 					<!-- Join call -->
 					<CallButton
-						v-else-if="isBeforeJoinCall"
+						v-else-if="isBeforeJoinCall && (!isPhone || !k7MobileDevices)"
 						class="action-button"
 						isMediaSettings
 						:disabled="disabledCallButton"
@@ -259,7 +271,7 @@ import { t } from '@nextcloud/l10n'
 import { useHotKey } from '@nextcloud/vue/composables/useHotKey'
 import { useIsMobile } from '@nextcloud/vue/composables/useIsMobile'
 import { spawnDialog } from '@nextcloud/vue/functions/dialog'
-import { computed, h, markRaw, ref, useId } from 'vue'
+import { computed, h, markRaw, onBeforeUnmount, onMounted, ref, useId } from 'vue'
 import NcActionButton from '@nextcloud/vue/components/NcActionButton'
 import NcActions from '@nextcloud/vue/components/NcActions'
 import NcButton from '@nextcloud/vue/components/NcButton'
@@ -306,6 +318,7 @@ export default {
 	name: 'MediaSettings',
 
 	components: {
+		IconCogOutline,
 		CallButton,
 		MediaDevicesSelector,
 		MediaDevicesSpeakerTest,
@@ -345,6 +358,13 @@ export default {
 	emits: ['update:recordingConsentGiven'],
 
 	setup() {
+		const phoneQuery = window.matchMedia('(max-width: 500px)')
+		const isPhone = ref(phoneQuery.matches)
+		const updatePhone = (event) => {
+			isPhone.value = event.matches
+		}
+		onMounted(() => phoneQuery.addEventListener('change', updatePhone))
+		onBeforeUnmount(() => phoneQuery.removeEventListener('change', updatePhone))
 		const video = ref(null)
 		const isInCall = useIsInCall()
 		const guestNameStore = useGuestNameStore()
@@ -424,6 +444,7 @@ export default {
 			actorStore: useActorStore(),
 			token: useGetToken(),
 			isMobile: useIsMobile(),
+			isPhone,
 			IconMicrophoneOffOutline,
 		}
 	},
@@ -431,6 +452,7 @@ export default {
 	data() {
 		return {
 			show: false,
+			k7MobileDevices: false,
 			k4NameEmpty: false, // ket4tec (NAS_CLOUD#161): имя гостя пусто при открытии — поле не пропадает с первой буквой
 			tabContent: 'devices',
 			audioOn: undefined,
@@ -840,6 +862,7 @@ export default {
 
 		showMediaSettings(page) {
 			this.show = true
+			this.k7MobileDevices = false
 			if (page === 'video-verification') {
 				this.isPublicShareAuthSidebar = true
 			}
@@ -859,6 +882,9 @@ export default {
 		},
 
 		k7TouchEnd(e) {
+			if (e.target.closest?.('.device-wheel, .device-wheel-shade')) {
+				return
+			}
 			const p = e.changedTouches[0]
 			const s = this.k7Touch
 			this.k7Touch = null
@@ -1298,6 +1324,7 @@ export default {
 // ket4tec 9Б (приёмка 10.11). Вес :root:root:root — поверх k7call.scss, сам k7call.scss не трогаем (там же работает 9А).
 // п.1: микрофон и камера — в нижний угол превью, не на лицо
 :root:root:root body .media-settings__toggles { inset: auto; inset-block-end: 12px; inset-inline-start: 12px; transform: none; gap: 8px; }
+
 :root:root:root body .media-settings__toggles .button-vue { width: 44px; min-width: 44px; height: 44px; }
 // п.2: длинное имя камеры — многоточие с отступом от стрелки
 :root:root:root body .media-settings :is(.media-devices-selector, .face-frame) .vs__selected-options { padding-inline-end: 12px !important; }
@@ -1306,5 +1333,30 @@ export default {
 @media (max-width: 500px) {
 	:root:root:root body .media-settings__toggles { inset-block-end: 10px; inset-inline-start: 10px; }
 	:root:root:root body .media-settings__toggles .button-vue { width: 40px; min-width: 40px; height: 40px; }
+}
+@media (max-width: 500px) {
+	:root:root:root body .modal-wrapper:has(.k7-mobile-entry),
+	:root:root:root body .modal-wrapper:has(.k7-mobile-devices) { position: fixed !important; top: var(--k7-vv-top, 0px) !important; height: var(--k7-vv-height, 100dvh) !important; padding: 16px 16px max(16px, var(--k7-ios-pill, 0px)) !important; box-sizing: border-box; justify-content: center !important; }
+	:root:root:root body .modal-container:has(.k7-mobile-entry),
+	:root:root:root body .modal-container:has(.k7-mobile-devices) { height: auto !important; max-height: 100% !important; border-radius: 24px !important; }
+	:root:root:root body .k7-mobile-entry, :root:root:root body .k7-mobile-devices { padding: 16px !important; }
+	:root:root:root body .k7-mobile-entry .media-settings__content--mobile { display: flex !important; gap: 12px !important; }
+	:root:root:root body .k7-mobile-entry .media-settings__preview { flex: 0 0 auto !important; align-self: flex-start; margin-inline: 0 !important; width: min(58%, max(100px, calc(var(--k7-vv-height, 100dvh) * .32))) !important; min-height: 0; overflow: visible !important; }
+	:root:root:root body .k7-mobile-entry .media-settings__toggles { inset-inline-start: calc(100% + 10px); inset-inline-end: auto; top: 50%; bottom: auto; inset-block-end: auto; transform: translateY(-50%); width: calc(100vw - 76px - 100%); display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+	:root:root:root body .k7-mobile-entry .media-settings__toggles::before { content: 'Камера и звук'; grid-column: 1 / -1; color: var(--k7-fg); font-weight: 700; font-size: 13px; }
+	:root:root:root body .k7-mobile-entry .media-settings__toggles .button-vue { width: 100% !important; max-width: none !important; min-width: 0 !important; height: 44px !important; border-radius: 14px !important; background: var(--k7-bg3) !important; }
+	:root:root:root body .k7-mobile-entry .media-settings__toggles .k7-open-devices { grid-column: 1 / -1; font-size: 12px; }
+	:root:root:root body .k7-mobile-entry .media-settings__preview-mirror { display: none; }
+	:root:root:root body .k7-mobile-entry .media-settings__settings { width: 100%; }
+	:root:root:root body .k7-mobile-entry .media-settings__fields { overflow: visible !important; }
+	:root:root:root body .k7-mobile-entry .k4-join-hint, :root:root:root body .k7-mobile-entry .login-info { display: none !important; }
+	:root:root:root body .k7-mobile-entry .username-form__dice { width: 44px !important; min-width: 44px !important; padding: 0 !important; color: var(--k7-acc); background: var(--k7-bg3); }
+	:root:root:root body .k7-mobile-entry .username-form__dice .button-vue__text { position: absolute; clip-path: inset(50%); }
+	:root:root:root body .k7-mobile-entry .media-settings__title { text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
+	:root:root:root body .k7-mobile-entry .action-button { margin-top: 12px !important; }
+	:root:root:root body .k7-mobile-devices .media-settings__content--mobile { gap: 12px !important; overflow-y: auto; }
+	:root:root:root body .k7-mobile-devices .media-settings__preview { flex: 0 0 145px !important; width: 145px !important; min-height: 145px; }
+	:root:root:root body .k7-mobile-devices .media-settings__toggles { display: none; }
+	:root:root:root body .k7-mobile-devices .k7-back-entry { width: 100%; min-height: 44px; margin-top: 12px; border-radius: 22px; }
 }
 </style>

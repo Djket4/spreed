@@ -792,3 +792,43 @@ html body .toastify.k7-toast-native .toast-close::before { background-image: non
 	}
 }
 // проверка устройств на телефоне — во всю высоту экрана, без этого предела (NAS_CLOUD#172, Андрей 16.11; k7call.scss)
+
+// On touch devices do not pass a pull on the video stage to Safari.
+// Sheets, the participant strip and the chat keep their own scroll containers.
+@media (max-width: 700px), (max-height: 500px) and (orientation: landscape) {
+	html.k7f:has(#content-vue.in-call),
+	html.k7f body:has(#content-vue.in-call) {
+		overflow: hidden !important;
+		overscroll-behavior-y: none;
+		background-color: var(--tk-bg, #1a1718) !important;
+	}
+	html.k7f:has(body.k4-light #content-vue.in-call) {
+		background-color: #f4efe9 !important;
+	}
+	html.k7f #content-vue.in-call #call-container {
+		overscroll-behavior-y: none;
+	}
+	html.k7f #content-vue.in-call #videos:not(.is-sidebar) {
+		touch-action: pan-x pinch-zoom;
+	}
+}
+
+@media (max-width: 500px) and (orientation: portrait) {
+	html.k7f.k7-lane:has(#k7-toasts > .k7-toast) #content-vue .top-bar--in-call {
+		visibility: hidden;
+	}
+	html.k7f.k7-lane body #k7-toasts > .k7-toast-native.toast-success {
+		min-height: 48px;
+		padding: 2px 6px 2px 14px !important;
+		gap: 8px;
+		border-radius: 18px !important;
+		background: var(--k7u-bg2) !important;
+		color: var(--k7u-fg) !important;
+		box-shadow: 0 3px 14px #20172b14 !important;
+		.toast-close {
+			min-width: 44px !important;
+			min-height: 44px !important;
+			color: inherit !important;
+		}
+	}
+}

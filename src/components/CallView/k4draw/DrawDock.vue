@@ -130,6 +130,14 @@
 					accept="image/png,image/jpeg,application/pdf"
 					hidden
 					@change="putFile">
+				<button
+					v-for="b in TOOLS.filter((tool) => ['frame', 'text'].includes(tool.id))"
+					:key="b.id"
+					class="k4-phone-extra"
+					type="button"
+					@click="pick(b.id); more = false">
+					{{ b.label }}
+				</button>
 				<button type="button" @click="clearMine(); more = false">
 					Стереть своё
 				</button>
@@ -157,7 +165,7 @@
 						:key="b.id"
 						:ref="(el) => (btns[b.id] = el)"
 						class="k4-tb"
-						:class="{ sel: state.tool === b.id }"
+						:class="{ sel: state.tool === b.id, 'k4-phone-extra': ['frame', 'text'].includes(b.id) }"
 						type="button"
 						:aria-label="b.label"
 						:title="b.label"
@@ -183,7 +191,7 @@
 					</button>
 					<button
 						ref="snapBtn"
-						class="k4-tb k4-tb--snap"
+						class="k4-tb k4-tb--snap k4-phone-board-action"
 						type="button"
 						aria-label="Снимок"
 						:title="board ? 'Снимок доски в Файлы, к записи звонка' : 'Снимок: кадр показа с пометками в Файлы, к записи звонка'"
@@ -202,7 +210,7 @@
 					</button>
 					<hr>
 					<button
-						class="k4-tb k4-tb--close"
+						class="k4-tb k4-tb--close k4-phone-board-action"
 						type="button"
 						:aria-label="closeLabel"
 						:title="closeLabel"
@@ -308,9 +316,11 @@ function placeScene() {
 	document.documentElement.style.setProperty('--k4-sb', scene['--k4-sb']) // для тостов на телефоне (k7ui.scss)
 	// ket4tec (NAS_CLOUD#196): при показе с полосой камер док — своей строкой между показом и полосой, не поверх плиток
 	// у доски в портрете квадраты под листом (DrawBoard) — док так же между листом и квадратами
+	const phoneBoard = board.value && window.innerWidth <= 512 && window.innerWidth < window.innerHeight
+	const surface = phoneBoard && document.querySelector('.k4-board > .k4-layer')?.getBoundingClientRect()
 	const sel = !board.value ? '#call-container .videos-wrapper--stripe' : (window.innerWidth < window.innerHeight ? '.k4-board--strip > .k4-strip' : '')
 	const st = sel && document.querySelector(sel)?.getBoundingClientRect()
-	scene['--k4-db'] = st?.height ? Math.max(0, window.innerHeight - st.top) + 'px' : scene['--k4-sb']
+	scene['--k4-db'] = surface?.height ? Math.max(parseFloat(scene['--k4-sb']), window.innerHeight - surface.bottom - 76) + 'px' : st?.height ? Math.max(0, window.innerHeight - st.top) + 'px' : scene['--k4-sb']
 }
 let sceneRO = null
 
@@ -320,7 +330,7 @@ let sceneRO = null
 function place() {
 	const b = btns[state.tool]
 	if (b) {
-		px.value = b.offsetLeft
+		px.value = b.offsetWidth ? b.offsetLeft : dock.value.querySelector('.k4-tb[aria-label="Ещё"]').offsetLeft
 	}
 }
 
@@ -365,7 +375,7 @@ onMounted(() => {
 	placeScene()
 	window.addEventListener('resize', placeScene)
 	sceneRO = new ResizeObserver(placeScene)
-	;[document.getElementById('call-container'), document.querySelector('.top-bar'), document.querySelector('#call-container > .bottom-bar'), document.querySelector('#call-container .grid-main-wrapper')].forEach((n) => n && sceneRO.observe(n))
+	;[document.getElementById('call-container'), document.querySelector('.top-bar'), document.querySelector('#call-container > .bottom-bar'), document.querySelector('#call-container .grid-main-wrapper'), document.querySelector('.k4-board > .k4-layer')].forEach((n) => n && sceneRO.observe(n))
 	requestAnimationFrame(placeScene) // ket4tec (NAS_CLOUD#196): полоса сдвинулась вниз под строку дока — пересчёт после раскладки
 	if (reducedMotion()) {
 		return
@@ -408,6 +418,14 @@ onMounted(() => {
 // .leave-call-actions--split). Она торчит прямо под крестиком дока, а её меню открывается поверх дока: промах по крестику
 // и повторное касание того же места = «Завершить звонок для всех». Пока док на экране, стрелку прячем; «Покинуть» остаётся.
 // ket4tec (NAS_CLOUD#196): строка под док между показом и полосой камер — показ ужимается, плитки док не перекрывает
+.k4-more .k4-phone-extra { display: none !important; }
+@media (max-width: 512px) and (orientation: portrait) {
+	body:has(.k4-board) .k4-more .k4-phone-extra { display: revert !important; }
+	body:has(.k4-board) .k4-dock .k4-phone-extra, body:has(.k4-board) .k4-dock .k4-phone-board-action { display: none !important; }
+	body:has(.k4-board) .k4-dock { left: 16px; right: 16px; width: calc(100% - 32px); background: var(--k7-bg2, #fff); --k4-fg2: var(--k7-fg, #241f23); }
+	body:has(.k4-board) .k4-dockwrap .k4-dock .k4-tb { width: min(44px, 13%); height: 44px; }
+	body:has(.k4-board) .k4-dockwrap .k4-dock .k4-sp { width: min(44px, 13%); height: 44px; top: 6px; }
+}
 body:has(.k4-dockwrap) #call-container:not(:has(.k4-board)) .videos-wrapper--stripe { margin-block-start: 72px; }
 body:has(.k4-dockwrap) #call-container .leave-call-actions--split > div.action-item { visibility: hidden !important; pointer-events: none !important; }
 // ket4tec (NAS_CLOUD#109 п.10): на телефоне боковая панель во весь экран — док не должен лежать поверх неё

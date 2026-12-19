@@ -225,8 +225,17 @@ export default {
 
 		styled(name, seed) {
 			const color = usernameToColor(name)
+			const videos = document.querySelector('#call-container.k7-multi #videos:not(.is-sidebar)')
+			const ownTile = videos?.querySelector('.localVideoContainer')
+			const parentRect = videos?.getBoundingClientRect()
+			const tileRect = ownTile?.getBoundingClientRect()
+			const phone = window.matchMedia('(max-width: 500px) and (orientation: portrait)').matches
+			const position = phone && parentRect && tileRect && tileRect.width > 0
+				? { '--reaction-x': `${Math.max(0, Math.min(tileRect.right - parentRect.left + 8, parentRect.width - 72))}px`, '--reaction-y': `${tileRect.top - parentRect.top + tileRect.height / 2}px` }
+				: {}
 
 			return {
+				...position,
 				'--background-color': `rgb(${color.r}, ${color.g}, ${color.b})`,
 				'--animation-length': `${ANIMATION_LENGTH + 300}ms`,
 				'--horizontal-offset': `${10 + 20 * seed}%`,
@@ -283,6 +292,19 @@ export default {
 		box-shadow: 1px 1px 4px var(--color-box-shadow);
 	}
 }
+
+@media (max-width: 500px) and (orientation: portrait) {
+	.toaster { inset: 0; width: 100%; height: 100%; pointer-events: none; }
+	.toast:has(.toast__reaction, .toast__reaction-img) {
+		inset-inline-start: var(--reaction-x, 0); top: var(--reaction-y, 50%); bottom: auto; inset-inline-end: auto;
+		transform: translateY(-50%); animation: reaction-fade var(--animation-length) ease both;
+		padding: 7px 8px; border-radius: 20px; background: var(--k7-bg2); box-shadow: 0 5px 16px #422b421a; gap: 2px;
+	}
+	#call-container .toaster .toast__reaction { font-size: 30px !important; filter: none !important; }
+	#call-container .toaster .toast__reaction-img { width: 36px !important; height: 36px !important; filter: none !important; }
+	#call-container .toaster .toast__name { max-width: 64px; overflow: hidden; text-overflow: ellipsis; color: var(--k7-fg); background: transparent; box-shadow: none; padding: 0; font-size: 12px; }
+}
+@keyframes reaction-fade { 0%, 100% { opacity: 0; } 10%, 85% { opacity: 1; } }
 
 @keyframes toast-floating {
 	0% {

@@ -10,6 +10,13 @@
 		:class="{ 'k4-board--draw': state.mode, 'k4-board--strip': people.length, 'k4-board--img': state.bg }"
 		:style="{ ...(bgImg ? { '--k4-bgimg': `url('${bgImg}')` } : {}), ...fit.root }">
 		<DrawLayer :key="state.board" :presenter="state.board" board />
+		<button
+			type="button"
+			class="k4-board__download"
+			aria-label="Скачать снимок доски"
+			@click="downloadSnapshot()">
+			<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 17v3h16v-3" /></svg>
+		</button>
 		<!-- ket4tec (NAS_CLOUD#103 п.42, 53): камеры участников полосой рядом с доской (iPad — сбоку, iPhone — сверху);
 			звук идёт отдельно (CallParticipantsAudioPlayer), здесь видео без звука -->
 		<div v-if="people.length" class="k4-strip" :style="fit.strip">
@@ -20,7 +27,7 @@
 				:class="{ 'k4-strip__t--talk': p.speaking }">
 				<video
 					v-if="p.stream"
-					:srcObject="p.stream"
+					v-board-video="p.stream"
 					autoplay
 					muted
 					playsinline
@@ -92,7 +99,52 @@ import { useActorStore } from '../../../stores/actor.ts'
 import { callParticipantCollection, localMediaModel } from '../../../utils/webrtc/index.js'
 import { k4net, peerGone, phoneStrip } from '../shared/k4peer.js' // ket4tec (NAS_CLOUD#195)
 import { bgSrc } from './pdfBg.js'
+import { downloadSnapshot } from './snapshot.js'
 import { bgUrl, canDraw, canTurn, humans, myId, passBoard, requestCloseBoard, showOf, state, turnPage } from './useDrawing.js'
+
+// A mixed stream can wait for audio indefinitely in WebKit when the peer
+// is muted. Keep the original stream and audio player untouched, as in VideoVue.
+const boardVideos = new WeakMap()
+
+/**
+ * Release listeners when a tile disappears or switches to another stream.
+ *
+ * @param {HTMLVideoElement} video The board thumbnail.
+ */
+function detachBoardVideo(video) {
+	boardVideos.get(video)?.()
+	boardVideos.delete(video)
+	video.srcObject = null
+}
+
+/**
+ * Follow track changes even when the stream object survives a camera toggle.
+ *
+ * @param {HTMLVideoElement} video The board thumbnail.
+ * @param {object} binding Vue directive binding.
+ * @param binding.value
+ * @param binding.oldValue
+ */
+function bindBoardVideo(video, { value, oldValue }) {
+	if (value === oldValue) {
+		return
+	}
+	detachBoardVideo(video)
+	const refresh = (event) => {
+		if (!event || event.track.kind === 'video') {
+			video.muted = true
+			video.srcObject = new MediaStream(value.getVideoTracks())
+		}
+	}
+	refresh()
+	value.addEventListener('addtrack', refresh)
+	value.addEventListener('removetrack', refresh)
+	boardVideos.set(video, () => {
+		value.removeEventListener('addtrack', refresh)
+		value.removeEventListener('removetrack', refresh)
+	})
+}
+const vBoardVideo = { mounted: bindBoardVideo, updated: bindBoardVideo, beforeUnmount: detachBoardVideo }
 
 const token = useGetToken()
 
@@ -152,7 +204,7 @@ const people = computed(() => {
 		const type = a.actorType || pp?.actorType
 		out.push({ id: a.peerId, name, stream: a.videoAvailable && !a.videoBlocked && a.stream, audio: a.stream, on: a.audioAvailable !== false, seed: id && type ? type + '/' + id : name, speaking: a.speaking, lost: peerGone(a) })
 	})
-	return out.length > 1 ? out : []
+	return out.length > 1 || (window.innerWidth <= 512 && window.innerWidth < window.innerHeight) ? out : []
 })
 
 // ket4tec (слово владельца 11.11): камеры заполняют место, которое доска не занимает, — чем меньше участников, тем крупнее;
@@ -172,8 +224,13 @@ const fit = computed(() => {
 	if (!w || !h) {
 		return { root: {}, strip: {} }
 	}
-	const P = 12, G = 8, DOCK = state.mode ? 64 : 0, land = w > h
 	const ar = showOf(state.board)?.ar || 4 / 3
+	if (window.matchMedia('(max-width: 512px) and (orientation: portrait)').matches) {
+		const tile = Math.max(44, Math.min(136, (w - 136 - 8 * (n - 1)) / Math.max(1, n), h - 100 - (w - 32) / ar))
+		const canvas = Math.max(0, Math.min(w - 32, (h - tile - 100) * ar))
+		return { root: { '--k4-sr': '0px', '--k4-st': '0px', '--k4-gx': '0px', '--k4-gb': '0px', '--k4-phone-aspect': ar, '--k4-phone-tile': `${tile}px`, '--k4-phone-canvas': `${canvas}px`, '--k4-phone-top': `${tile + 24}px` }, strip: {} }
+	}
+	const P = 12, G = 8, DOCK = state.mode ? 64 : 0, land = w > h
 	const bw = w - 2 * P, bh = h - 2 * P - DOCK
 	let res = 0, strip = {} // res — место под полосу камер вместе с отступом
 	let top = 0 // портрет: квадраты стоят сразу под листом (и доком), а не у нижнего края
@@ -387,6 +444,30 @@ onBeforeUnmount(() => {
 	touch-action: manipulation;
 	cursor: pointer;
 	svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+}
+.k4-board__download { display: none; }
+@media (max-width: 512px) and (orientation: portrait) {
+	.k4-board > .k4-layer, .k4-board.k4-board--draw > .k4-layer {
+		inset: var(--k4-phone-top) auto auto 50%;
+		width: var(--k4-phone-canvas);
+		margin-left: calc(var(--k4-phone-canvas) / -2);
+		height: auto;
+		aspect-ratio: var(--k4-phone-aspect);
+	}
+	.k4-board .k4-strip {
+		top: 12px; left: 68px; right: 68px; bottom: auto;
+		width: auto; height: var(--k4-phone-tile); display: flex; justify-content: safe center;
+		gap: 8px; overflow-x: auto; overflow-y: hidden;
+	}
+	.k4-board .k4-strip__t { width: var(--k4-phone-tile); height: var(--k4-phone-tile); }
+	.k4-board .k4-board__download, .k4-board .k4-board__close {
+		position: absolute; z-index: 7; top: calc(12px + (var(--k4-phone-tile) - 44px) / 2); width: 44px; height: 44px;
+		display: grid; place-items: center; padding: 0; border: 0; border-radius: 50%;
+		background: var(--color-main-background); color: var(--color-main-text); cursor: pointer;
+	}
+	.k4-board .k4-board__download { left: 16px; }
+	.k4-board .k4-board__close { right: 16px; inset-inline-end: 16px; }
+	.k4-board__download svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 }
 // iPhone и узкие окна (портрет): камеры строкой сверху
 @media (max-aspect-ratio: 1/1) {
