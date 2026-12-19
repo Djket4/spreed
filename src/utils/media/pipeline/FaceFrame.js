@@ -123,6 +123,7 @@ export function setFaceFrameLevel(newLevel, { persist = true } = {}) {
 // ket4tec (NAS_CLOUD#160): текст всплывашки отката — по причине
 const FALLBACK_TAIL = ' Камера работает без него; включить снова можно в настройках камеры.'
 export const FALLBACK_TEXT = {
+	detectorFallback: 'Кадр по лицу выключен: распознаватель лиц недоступен.' + FALLBACK_TAIL,
 	detector: 'Слежение за лицом остановлено: распознаватель лиц не загрузился (браузер без WebGL/WebAssembly или нет связи). Кадр остаётся на месте.',
 	capture: 'Кадр по лицу выключен: этот браузер не умеет передавать обработанное видео.' + FALLBACK_TAIL,
 	input: 'Кадр по лицу выключен: камера не отдала кадры для кадрирования.' + FALLBACK_TAIL,
@@ -377,7 +378,7 @@ export default class FaceFrame extends TrackSinkSource {
 		this._frozen = null // причина остановки слежения (детектор, мощность) — до смены уровня человеком
 		this._unsubscribe = onFaceFrameLevelChange(() => {
 			this._frozen = null
-			this._apply()
+			this._apply({ levelChanged: true })
 		})
 	}
 
@@ -425,7 +426,7 @@ export default class FaceFrame extends TrackSinkSource {
 		}
 	}
 
-	async _apply() {
+	async _apply({ levelChanged = false } = {}) {
 		const token = ++this._applyToken
 		const input = this.getInputTrack()
 		const lvl = getFaceFrameLevel()
@@ -444,7 +445,8 @@ export default class FaceFrame extends TrackSinkSource {
 		// ket4tec (NAS_CLOUD#271): исходную камеру на выход не ставим — её некадрированный кадр и был «скачком».
 		// Выход — канвас с первой отрисовки; плитки (свои и чужие) проявляются по первому настоящему кадру.
 		try {
-			this._startDigital(input)
+			const keepLiveInput = levelChanged && input.readyState === 'live' && this.getOutputTrack() === input
+			this._startDigital(input, keepLiveInput)
 		} catch (e) {
 			this._fallback({ input, stopped: false }, 'error', 'запуск конвейера: ' + e.message)
 			return
@@ -452,7 +454,7 @@ export default class FaceFrame extends TrackSinkSource {
 		this._setPath(this._frozen ? 'frozen' : 'digital', this._frozen ? 'остановлено: ' + this._frozen : 'запуск')
 	}
 
-	_startDigital(input) {
+	_startDigital(input, keepLiveInput) {
 		if (this._digital && this._digital.input === input) {
 			return // уровень читается покадрово
 		}
@@ -487,6 +489,7 @@ export default class FaceFrame extends TrackSinkSource {
 		const last = this._lastWin
 		const d = {
 			input,
+			keepLiveInput,
 			video,
 			canvas,
 			ctx,
@@ -547,7 +550,7 @@ export default class FaceFrame extends TrackSinkSource {
 		} else {
 			d.logStart = logStart
 		}
-		// выход — сразу канвас: до первой отрисовки кадров нет, на плитках держится облако
+		// Кандидат на выход — канвас, который сначала проверяется пробой.
 		d.output = canvas.captureStream().getVideoTracks()[0]
 		if (!d.output) {
 			throw new Error('captureStream без видеотрека')
@@ -592,7 +595,10 @@ export default class FaceFrame extends TrackSinkSource {
 			requestProbeFrame()
 		}
 		probe.play?.()?.catch?.(() => {})
-		this._setOutput(d.output)
+		// При переключении в звонке сохраняем работающую камеру до первой успешной пробы.
+		if (!keepLiveInput) {
+			this._setOutput(d.output)
+		}
 		video.play().catch(() => {})
 		if (!d.frozen) {
 			getDetector().then((detector) => {
@@ -601,6 +607,9 @@ export default class FaceFrame extends TrackSinkSource {
 		}
 
 		const schedule = () => {
+			if (d.stopped) {
+				return
+			}
 			const id = ++d.sid // устаревшие колбэки (rVFC после перехода на rAF) игнорируются
 			const run = (now, meta) => {
 				if (d.stopped || id !== d.sid) {
@@ -614,7 +623,7 @@ export default class FaceFrame extends TrackSinkSource {
 				try {
 					// ket4tec (NAS_CLOUD#160): было — рисовали на каждый колбэк (Safari: rVFC и rAF идут с частотой экрана, 57–60 к/с
 					// при камере 30); теперь рисуем только на новый кадр входа
-					if (this._isNewFrame(d, d.useRaf ? undefined : meta, cb)) {
+					if (!d.framePump && this._isNewFrame(d, d.useRaf ? undefined : meta, cb)) {
 						d.lastDraw = cb
 						this._renderFrame(d, cb)
 					}
@@ -654,12 +663,29 @@ export default class FaceFrame extends TrackSinkSource {
 		}, RVFC_WAIT_MS)
 		// После ухода в фон ожидающие колбэки кадров могут перестать вызываться.
 		// При возврате запрашиваем их заново и даём сторожу полный интервал проверки.
+		let wasHidden = document.hidden
 		d.handleVisible = () => {
-			if (document.hidden) {
+			if (document.hidden === wasHidden) {
 				return
 			}
+			wasHidden = document.hidden
+			if (document.hidden) {
+				this._stopFramePump(d)
+				if (this._inst === 'call' && d.published && !d.framePump) {
+					this._startFramePump(d, 'hidden')
+				}
+				return
+			}
+			this._stopFramePump(d)
 			d.startedAt = d.outAt = performance.now()
+			if (d.lastFace) {
+				d.lastFace = d.startedAt
+			}
+			d.lastTick = d.startedAt
 			d.lowSince = 0
+			if (d.processorActive && !d.frozen) {
+				this._startFramePump(d, 'visible')
+			}
 			if (!d.useRaf) {
 				video.cancelVideoFrameCallback?.(d.frameRequest)
 				schedule()
@@ -861,6 +887,19 @@ export default class FaceFrame extends TrackSinkSource {
 				d.lowSince = 0
 				logEv('framing_ease', { inst: this._inst, drawfps: round1(d.fps || 0), infps: (d.inFps ?? null) === null ? null : round1(d.inFps) })
 			} else if (now - d.lowSince >= EASE_JUDGE_MS && now - d.easeAt >= EASE_JUDGE_MS) {
+				if (!d.processorTried && this._inst === 'call' && window.MediaStreamTrackProcessor) {
+					d.processorTried = true
+					d.processorActive = true
+					d.lowSince = 0
+					d.easeAt = now
+					d.outAt = now
+					this._startFramePump(d, 'visible')
+					return
+				}
+				if (d.processorActive) {
+					d.processorActive = false
+					this._stopFramePump(d)
+				}
 				this._fallback(d, 'lowFps', d.inFps === null ? `fps выхода ${stats.fps} < ${MIN_FPS} в течение ${LOW_FPS_MS} мс` : `отрисовка ${stats.fps} к/с при входе ${round1(d.inFps)} к/с (< ${LOW_FPS_RATIO * 100}%) в течение ${LOW_FPS_MS} мс`)
 			}
 		} else {
@@ -884,8 +923,8 @@ export default class FaceFrame extends TrackSinkSource {
 		})
 		console.error('FaceFrame: кадр по лицу —', reason)
 		// ket4tec (NAS_CLOUD#271): нет детектора или мощности — остаёмся на канвасе с текущим кадром, без слежения.
-		// Исходная камера — только если сам канвас-выход не даёт кадров (плитки проявят её по первому кадру).
-		if (kind === 'detector' || kind === 'lowFps') {
+		// При включении поверх работающей камеры сбой детектора возвращает исходный трек.
+		if ((kind === 'detector' && !d.keepLiveInput) || kind === 'lowFps') {
 			if (!d.frozen) {
 				d.frozen = true
 				d.target = { ...d.win }
@@ -903,7 +942,7 @@ export default class FaceFrame extends TrackSinkSource {
 		if (window.__k4ffStats) {
 			window.__k4ffStats.path = 'fallback'
 		}
-		showWarning(FALLBACK_TEXT[kind] ?? FALLBACK_TEXT.error)
+		showWarning(kind === 'detector' ? FALLBACK_TEXT.detectorFallback : FALLBACK_TEXT[kind] ?? FALLBACK_TEXT.error)
 	}
 
 	// рамки приходят в пикселях источника (канваса детекции) и делятся на его размер — выходят в долях кадра
@@ -994,7 +1033,12 @@ export default class FaceFrame extends TrackSinkSource {
 			d.dm = (d.dm || 0) + 1
 			d.dmiss = (d.dmiss || 0) + (faces.length ? 0 : 1)
 			d.dtile = (d.dtile || 0) + (tile ? 1 : 0)
-		} catch (e) { /* пропускаем детекцию */ }
+		} catch (e) {
+			if (d.keepLiveInput) {
+				this._fallback(d, 'detector', 'детектор не обработал кадр: ' + e?.message)
+				return
+			}
+		}
 		const dur = performance.now() - t
 		d.detCount++
 		d.durs.push(dur)
@@ -1025,15 +1069,15 @@ export default class FaceFrame extends TrackSinkSource {
 		}
 	}
 
-	_renderFrame(d, now) {
+	_renderFrame(d, now, source = d.video) {
 		const { video, canvas, ctx } = d
 		if (!video.videoWidth) {
 			return
 		}
 		// ket4tec (NAS_CLOUD#172): выход — квадрат (сторона = короткая сторона кадра), вырезается у отправителя:
 		// сдвиг к лицу видят все — собеседники, своя плитка и превью проверки устройств
-		const W = video.videoWidth
-		const H = video.videoHeight
+		const W = source.displayWidth || video.videoWidth
+		const H = source.displayHeight || video.videoHeight
 		const side = outSide(W, H, d.eased)
 		if (canvas.width !== side || canvas.height !== side) {
 			canvas.width = side
@@ -1046,6 +1090,9 @@ export default class FaceFrame extends TrackSinkSource {
 		// ket4tec (NAS_CLOUD#271): до первой детекции не рисуем; нашли лицо — окно сразу на месте, без пружины
 		if (!d.placed) {
 			this._maybeDetect(d, now)
+			if (d.stopped) {
+				return
+			}
 			if (d.lastFace) {
 				d.win = clampTarget(d.target, W, H)
 			} else if (!d.frozen && now - d.startedAt < HOLD_MS) {
@@ -1065,12 +1112,16 @@ export default class FaceFrame extends TrackSinkSource {
 		this._trackFlips(d)
 
 		const { sx, sy, side: ss } = squareRect(d.win, W, H)
-		ctx.drawImage(video, sx, sy, ss, ss, 0, 0, side, side)
+		ctx.drawImage(source, sx, sy, ss, ss, 0, 0, side, side)
 		d.frames++
 		d.fpsFrames++
 
 		if (!d.published && d.frames >= MIN_FRAMES && this._probeOk(d)) {
 			d.published = true
+			this._setOutput(d.output)
+			if (this._inst === 'call' && document.hidden && !d.framePump) {
+				this._startFramePump(d, 'hidden')
+			}
 		}
 
 		// детекция после отрисовки: кадр от неё не зависит
@@ -1097,12 +1148,91 @@ export default class FaceFrame extends TrackSinkSource {
 		}
 	}
 
+	// One reader feeds the canvas in either mode. A hidden tab keeps the last
+	// crop; a visible tab continues the normal tracking and output checks.
+	async _startFramePump(d, mode) {
+		const pump = { win: { ...d.win }, mode }
+		d.framePump = pump
+		const draw = (source, width, height) => {
+			if (d.framePump !== pump || document.hidden !== (mode === 'hidden') || !width || !height) {
+				return
+			}
+			if (mode === 'visible') {
+				this._renderFrame(d, performance.now(), source)
+				return
+			}
+			const { sx, sy, side } = squareRect(pump.win, width, height)
+			d.ctx.drawImage(source, sx, sy, side, side, 0, 0, d.canvas.width, d.canvas.height)
+			d.output.requestFrame?.()
+			d.frames++
+			d.fpsFrames++
+		}
+		const recover = () => {
+			if (d.framePump !== pump || pump.recovering) return
+			pump.recovering = true
+			clearTimeout(pump.timeout)
+			pump.reader?.cancel().catch(() => {})
+			if (mode === 'visible') {
+				d.framePump = null
+				d.processorActive = false
+				// Give the ordinary drawing path a full output-probe interval.
+				d.outAt = performance.now()
+			} else {
+				pump.timer = setInterval(() => {
+					if (d.video.readyState >= 2) {
+						draw(d.video, d.video.videoWidth, d.video.videoHeight)
+					}
+				}, 1000 / 15)
+			}
+		}
+		const arm = () => {
+			clearTimeout(pump.timeout)
+			pump.timeout = setTimeout(recover, STALL_MS / 2)
+		}
+		if (window.MediaStreamTrackProcessor) {
+			try {
+				pump.reader = new window.MediaStreamTrackProcessor({ track: d.input, maxBufferSize: 1 }).readable.getReader()
+				arm()
+				while (d.framePump === pump && !pump.recovering) {
+					const { value, done } = await pump.reader.read()
+					if (done) break
+					try {
+						if (!pump.recovering) {
+							draw(value, value.displayWidth, value.displayHeight)
+							arm()
+						}
+					} finally {
+						value.close()
+					}
+				}
+			} catch {
+				// Some browsers only support track processing in a worker.
+			} finally {
+				clearTimeout(pump.timeout)
+				pump.reader?.releaseLock()
+				pump.reader = null
+			}
+		}
+		recover()
+	}
+
+	_stopFramePump(d) {
+		const pump = d.framePump
+		if (pump) {
+			d.framePump = null
+			clearTimeout(pump.timeout)
+			clearInterval(pump.timer)
+			pump.reader?.cancel().catch(() => {})
+		}
+	}
+
 	_stopDigital() {
 		const d = this._digital
 		if (!d) {
 			return
 		}
 		d.stopped = true
+		this._stopFramePump(d)
 		this._lastWin = d.placed && d.lastFace ? { ...d.win } : null
 		clearTimeout(d.rvfcTimer)
 		clearTimeout(d.probeTimer)

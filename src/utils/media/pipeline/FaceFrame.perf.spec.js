@@ -58,6 +58,7 @@ afterEach(() => {
 	for (const k of ['videoWidth', 'videoHeight', 'readyState', 'getVideoPlaybackQuality', 'requestVideoFrameCallback', 'cancelVideoFrameCallback', 'paused']) {
 		delete vproto[k]
 	}
+	vi.unstubAllGlobals()
 	vi.useRealTimers()
 	vi.restoreAllMocks()
 })
@@ -103,6 +104,142 @@ describe('FaceFrame: порог «мало кадров» от входа', () =
 		const err = calllog.mock.calls.find(([k]) => k === 'framing_error')
 		expect(err[1]).toMatchObject({ inst: 'call', kind: 'lowFps' })
 		expect(err[1].infps).toBeGreaterThan(25)
+	})
+})
+
+describe('FaceFrame: processor при нехватке FPS', () => {
+	test('новые кадры сохраняют обрезку, слежение и выход; stop отменяет reader', async () => {
+		setRates(30, 10)
+		let controller
+		const cancel = vi.fn()
+		const stream = new ReadableStream({ start(c) { controller = c }, cancel })
+		vi.stubGlobal('MediaStreamTrackProcessor', class { readable = stream })
+		start()
+		await vi.advanceTimersByTimeAsync(8000)
+		const d = ff._digital
+		expect(d.processorActive).toBe(true)
+		const draw = vi.spyOn(d.ctx, 'drawImage')
+		const detect = vi.spyOn(ff, '_maybeDetect')
+		const close = vi.fn()
+		const frames = []
+		for (let i = 0; i < 180; i++) {
+			const frame = { displayWidth: 1920, displayHeight: 1080, close }
+			frames.push(frame)
+			controller.enqueue(frame)
+			await vi.advanceTimersByTimeAsync(33)
+		}
+		expect(draw.mock.calls.filter(([source]) => frames.includes(source)).length).toBe(180)
+		expect(close).toHaveBeenCalledTimes(180)
+		expect(detect).toHaveBeenCalled()
+		expect(ff.path).toBe('digital')
+		expect(ff.getOutputTrack()).toBe(d.output)
+		ff.destroy()
+		await vi.advanceTimersByTimeAsync(1)
+		expect(cancel).toHaveBeenCalledTimes(1)
+		expect(stream.locked).toBe(false)
+	})
+
+	test('зависший reader при остановке выходной пробы возвращает отрисовку и заново проверяет выход', async () => {
+		setRates(30, 10)
+		let outputMoves = true
+		let outputFrames = 0
+		vproto.getVideoPlaybackQuality = function() {
+			if (this === ff?._digital?.probe) return { totalVideoFrames: outputFrames }
+			return { totalVideoFrames: Math.floor(performance.now() * 30 / 1000) }
+		}
+		vproto.requestVideoFrameCallback = function(cb) {
+			const probe = this === ff?._digital?.probe
+			return setTimeout(() => {
+				if (!probe || outputMoves) {
+					if (probe) outputFrames++
+					cb(performance.now(), {})
+				}
+			}, 100)
+		}
+		vproto.cancelVideoFrameCallback = clearTimeout
+		vi.stubGlobal('MediaStreamTrackProcessor', class { readable = new ReadableStream() })
+		start()
+		for (let i = 0; i < 40 && !ff._digital.processorActive; i++) {
+			await vi.advanceTimersByTimeAsync(250)
+		}
+		const d = ff._digital
+		expect(d.processorActive).toBe(true)
+		outputMoves = false
+		const before = d.frames
+		await vi.advanceTimersByTimeAsync(1600)
+		expect(d.processorActive).toBe(false)
+		expect(d.frames).toBeGreaterThan(before)
+		expect(ff.getOutputTrack()).toBe(d.output)
+		expect(ff.path).toBe('digital')
+		// A genuinely stalled probe still trips the output watchdog after recovery.
+		await vi.advanceTimersByTimeAsync(4000)
+		expect(ff.path).toBe('fallback')
+		expect(calllog.mock.calls.find(([k, data]) => k === 'framing_error' && data.kind === 'output')).toBeTruthy()
+	})
+
+	test('зависший reader в скрытой вкладке заменяется таймером', async () => {
+		setRates(30, 30)
+		let hidden = false
+		vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden)
+		const cancel = vi.fn()
+		const stream = new ReadableStream({ cancel })
+		vi.stubGlobal('MediaStreamTrackProcessor', class { readable = stream })
+		start()
+		await vi.advanceTimersByTimeAsync(2500)
+		const d = ff._digital
+		hidden = true
+		document.dispatchEvent(new Event('visibilitychange'))
+		const frames = d.frames
+		await vi.advanceTimersByTimeAsync(2200)
+		expect(cancel).toHaveBeenCalledTimes(1)
+		expect(stream.locked).toBe(false)
+		expect(d.frames).toBeGreaterThan(frames)
+		expect(d.framePump.mode).toBe('hidden')
+	})
+
+	test('переход в фон и обратно переносит обработку без двух readers', async () => {
+		setRates(30, 10)
+		let hidden = false
+		vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden)
+		const streams = []
+		vi.stubGlobal('MediaStreamTrackProcessor', class {
+			constructor() {
+				this.readable = new ReadableStream({ start(c) { streams.push({ c }) } })
+			}
+		})
+		start()
+		await vi.advanceTimersByTimeAsync(8000)
+		const d = ff._digital
+		expect(d.framePump.mode).toBe('visible')
+		hidden = true
+		document.dispatchEvent(new Event('visibilitychange'))
+		await vi.advanceTimersByTimeAsync(1)
+		expect(d.framePump.mode).toBe('hidden')
+		const frame = { displayWidth: 1920, displayHeight: 1080, close: vi.fn() }
+		streams[1].c.enqueue(frame)
+		await vi.advanceTimersByTimeAsync(1)
+		expect(frame.close).toHaveBeenCalledTimes(1)
+		hidden = false
+		document.dispatchEvent(new Event('visibilitychange'))
+		await vi.advanceTimersByTimeAsync(1)
+		expect(d.framePump.mode).toBe('visible')
+		expect(streams).toHaveLength(3)
+	})
+
+	test.each(['done', 'error', 'stalled'])('reader %s восстанавливает защиту lowFps', async (mode) => {
+		setRates(30, 10)
+		let controller
+		const stream = new ReadableStream({ start(c) { controller = c } })
+		vi.stubGlobal('MediaStreamTrackProcessor', class { readable = stream })
+		start()
+		await vi.advanceTimersByTimeAsync(8000)
+		expect(ff._digital.processorActive).toBe(true)
+		if (mode === 'done') controller.close()
+		if (mode === 'error') controller.error(new Error('reader failed'))
+		await vi.advanceTimersByTimeAsync(8000)
+		expect(ff.path).toBe('frozen')
+		expect(ff._digital.processorActive).toBe(false)
+		expect(stream.locked).toBe(false)
 	})
 })
 
