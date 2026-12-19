@@ -701,7 +701,14 @@ $k4s: '#call-container:not(.k7-alone) .grid-main-wrapper:not(.is-grid)';
 		overflow-y: auto;
 		overscroll-behavior: contain;
 		> * { flex-shrink: 0; }
-		> .k4-ask-unmute { order: -1; }
+		> .k4-ask-unmute {
+			order: -1;
+			padding-block: 4px !important;
+			> button {
+				min-width: 44px !important;
+				min-height: 44px !important;
+			}
+		}
 		&.k7-toasts--horizontal {
 			display: grid;
 			min-height: min(var(--k7-landscape-toast-row-height), var(--k7-landscape-toast-max-height));

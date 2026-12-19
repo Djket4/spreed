@@ -5,7 +5,14 @@ import { mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { reactive } from 'vue'
 
-const m = vi.hoisted(() => ({ start: vi.fn(() => ({ tool: 'marker', pts: [] })), cancel: vi.fn(), point: vi.fn(), cursor: vi.fn() }))
+const m = vi.hoisted(() => ({
+	start: vi.fn(() => ({ tool: 'marker', pts: [] })),
+	cancel: vi.fn(),
+	point: vi.fn(),
+	cursor: vi.fn(),
+	subscribe: vi.fn(() => () => {}),
+	showOf: vi.fn(),
+}))
 
 vi.mock('./useDrawing.js', () => {
 	const state = reactive({ mode: true, tool: 'marker', board: null, big: null })
@@ -21,10 +28,10 @@ vi.mock('./useDrawing.js', () => {
 		moveMark: vi.fn(),
 		myColor: () => '#f00',
 		myId: () => 'me',
-		onDraw: () => () => {},
+		onDraw: m.subscribe,
 		ping: vi.fn(),
 		reducedMotion: () => true,
-		showOf: () => ({ marks: new Map(), cols: {} }),
+		showOf: m.showOf,
 		SP: {},
 		state,
 		strokeCancel: m.cancel,
@@ -54,6 +61,8 @@ describe('DrawLayer: второе касание', () => {
 	let w, ink, box, field
 	beforeEach(() => {
 		globalThis.ResizeObserver ??= class { observe() {} disconnect() {} }
+		Object.values(m).forEach((f) => f.mockClear())
+		m.showOf.mockReturnValue({ presenter: 'p', marks: new Map(), cols: {} })
 		box = document.createElement('div')
 		document.body.appendChild(box)
 		w = mount(DrawLayer, { props: { presenter: 'p', video }, attachTo: box })
@@ -61,7 +70,6 @@ describe('DrawLayer: второе касание', () => {
 		w.element.parentElement.appendChild(field)
 		ink = w.find('.k4-ink').element
 		w.find('.k4-surf').element.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1280, height: 720 })
-		Object.values(m).forEach((f) => f.mockClear())
 	})
 	afterEach(() => {
 		w.unmount()
@@ -109,5 +117,22 @@ describe('DrawLayer: второе касание', () => {
 		expect(m.cancel).not.toHaveBeenCalled()
 		fire(ink, 'pointermove', { pointerType: 'touch', pointerId: 1, clientX: 200, clientY: 200 })
 		expect(m.point).toHaveBeenCalled()
+	})
+
+	test('mounted layer erases a stroke after its presenter session changes', () => {
+		const [onDraw] = m.subscribe.mock.lastCall
+		const mark = { key: 'p/mark', id: 'mark', by: 'p', tool: 'marker', pts: [[0.1, 0.1], [0.2, 0.2]], ts: [] }
+		const show = { presenter: 'p', marks: new Map([[mark.key, mark]]), cols: {} }
+		m.showOf.mockImplementation((presenter) => presenter === 'p' ? show : null)
+		onDraw({ t: 'add', show, mark })
+		expect(w.find('.k4-ink g.marker').exists()).toBe(true)
+
+		onDraw({ t: 'del', show: { presenter: 'other' }, mark })
+		expect(w.find('.k4-ink g.marker').exists()).toBe(true)
+
+		show.presenter = 'replacement'
+		show.marks.delete(mark.key)
+		onDraw({ t: 'del', show, mark })
+		expect(w.find('.k4-ink g.marker').exists()).toBe(false)
 	})
 })

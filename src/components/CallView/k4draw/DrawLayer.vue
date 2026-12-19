@@ -721,11 +721,12 @@ function rebuild() {
  * @param ev
  */
 function onEvent(ev) {
-	if (ev.t === 'show') {
-		ev.show.presenter === props.presenter && rebuild()
+	// После переподключения смонтированный слой может ещё хранить старый ID показа.
+	if (!ev.show || (ev.show.presenter !== props.presenter && ev.show !== showOf(props.presenter))) {
 		return
 	}
-	if (!ev.show || ev.show.presenter !== props.presenter) {
+	if (ev.t === 'show') {
+		rebuild()
 		return
 	}
 	const m = ev.mark

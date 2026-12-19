@@ -728,6 +728,7 @@ export const K4_FAST_RECONNECT_MS = 2000
 export const K4_CALL_RECONNECT_MS = 5000
 // сокет не открылся за это время — попытка зависла (потерянный SYN ждёт ретрансмита ядра до 15 с), начать заново
 export const K4_OPEN_TIMEOUT_MS = 4000
+export const K4_RESUME_HELLO_TIMEOUT_MS = 4000
 
 /**
  * ket4tec (NAS_CLOUD#183): потолок задержки переподключения сигнального сокета. Джиттер оставлен, чтобы при падении
@@ -792,6 +793,7 @@ Signaling.Standalone.prototype.reconnect = function() {
 	if (this.reconnectTimer) {
 		return
 	}
+	clearTimeout(this._k4ResumeHelloTimer)
 
 	// Wiggle interval a little bit to prevent all clients from connecting
 	// simultaneously in case the server connection is interrupted.
@@ -872,7 +874,6 @@ Signaling.Standalone.prototype.connect = function() {
 		console.debug('Connected', event)
 		k4log('sig.open')
 		calllog('signaling', { st: 'open' })
-		k4net.sigDown = false
 		if (this.signalingConnectionTimeout !== null) {
 			clearTimeout(this.signalingConnectionTimeout)
 			this.signalingConnectionTimeout = null
@@ -1055,6 +1056,7 @@ Signaling.Standalone.prototype.sendBye = function() {
 }
 
 Signaling.Standalone.prototype.disconnect = function() {
+	clearTimeout(this._k4ResumeHelloTimer)
 	window.removeEventListener('online', this._k4Online) // ket4tec (NAS_CLOUD#183)
 	this.sendBye()
 	if (this.socket) {
@@ -1258,6 +1260,18 @@ Signaling.Standalone.prototype.sendHello = async function() {
 				resumeid: this.resumeId,
 			},
 		}
+		// The socket may open while the signaling server still cannot answer hello.
+		// Keep the resume ID and retry the same session if the response stalls.
+		const socket = this.socket
+		clearTimeout(this._k4ResumeHelloTimer)
+		this._k4ResumeHelloTimer = setTimeout(() => {
+			if (!socket || this.socket !== socket || this.connected) {
+				return
+			}
+			k4log('sig.resume_hello_timeout')
+			socket.onopen = socket.onclose = socket.onerror = socket.onmessage = null
+			this.reconnect()
+		}, K4_RESUME_HELLO_TIMEOUT_MS)
 		this.doSend(msg, this.helloResponseReceived.bind(this))
 		return
 	}
@@ -1305,6 +1319,7 @@ Signaling.Standalone.prototype.sendHello = async function() {
 }
 
 Signaling.Standalone.prototype.helloResponseReceived = function(data) {
+	clearTimeout(this._k4ResumeHelloTimer)
 	console.debug('Hello response received', data)
 	if (data.type !== 'hello') {
 		if (this.resumeId) {
@@ -1339,6 +1354,7 @@ Signaling.Standalone.prototype.helloResponseReceived = function(data) {
 		return
 	}
 
+	k4net.sigDown = false
 	this.helloResponseErrorCount = 0
 
 	if (this.signalingConnectionError !== null) {

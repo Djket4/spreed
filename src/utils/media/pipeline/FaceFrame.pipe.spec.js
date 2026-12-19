@@ -125,6 +125,7 @@ describe('FaceFrame в цепочке превью', () => {
 	})
 	// проба готова: у <video> на выходном треке есть кадр
 	const setup = (out, probeReady, beforeStart = () => {}) => {
+		const play = vi.spyOn(window.HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
 		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance', 'requestAnimationFrame', 'cancelAnimationFrame'] })
 		window.MediaStream = function(tracks = []) {
 			this.getTracks = () => tracks
@@ -146,6 +147,7 @@ describe('FaceFrame в цепочке превью', () => {
 		beforeStart(ff)
 		ff._setInputTrack('default', track)
 		const restore = () => {
+			play.mockRestore()
 			for (const [k, dsc] of [['videoWidth', vw], ['readyState', rs]]) {
 				if (dsc) {
 					Object.defineProperty(vproto, k, dsc)

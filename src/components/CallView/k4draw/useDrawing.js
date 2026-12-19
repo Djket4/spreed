@@ -362,10 +362,14 @@ function enqueue(data) {
 		if (i >= 0) {
 			if (data.op === 'p') {
 				const room = MAX_PTS_STROKE * 2 - queue[i].pts.length
-				let pts = room > 0 ? queue[i].pts.concat(data.pts.slice(0, room)) : queue[i].pts
-				const pr = queue[i].pr && data.pr && room > 0 ? queue[i].pr.concat(data.pr.slice(0, room / 2)) : undefined
-				// при переполнении у arrow/frame важен конец: последняя пара заменяется актуальной (marker: хвост отбрасывается)
 				const tool = shows.get(data.k)?.marks.get(me() + '/' + data.id)?.tool
+				let pts = room > 0 ? queue[i].pts.concat(data.pts.slice(0, room)) : queue[i].pts
+				let pr = queue[i].pr && data.pr && room > 0 ? queue[i].pr.concat(data.pr.slice(0, room / 2)) : undefined
+				if (tool === 'laser' && data.pts.length > room) {
+					pts = queue[i].pts.concat(data.pts).slice(-MAX_PTS_STROKE * 2)
+					pr = undefined
+				}
+				// при переполнении у arrow/frame важен конец: последняя пара заменяется актуальной (marker: хвост отбрасывается)
 				if ((tool === 'arrow' || tool === 'frame') && data.pts.length > Math.max(room, 0) && data.pts.length >= 2) {
 					pts = pts.slice(0, -2).concat(data.pts.slice(-2))
 				}
@@ -406,6 +410,13 @@ function rekey() {
 	if (s) {
 		shows.delete(old)
 		s.k = myK
+		// Ключ и владелец меняются вместе: иначе локальная доска остаётся привязана к прежней сессии.
+		const previousPresenter = s.presenter
+		if (old.startsWith(previousPresenter + ':')) {
+			s.presenter = sid
+			state.big === previousPresenter && (state.big = sid)
+			state.board === previousPresenter && (state.board = sid)
+		}
 		shows.set(myK, s)
 	}
 	Object.keys(state.keys).forEach((p) => state.keys[p] === old && (state.keys[p] = myK))
@@ -554,6 +565,7 @@ function stop(m) {
 export function setColor(c) {
 	state.col = PALETTE.includes(c) ? c : ''
 	lsSet('col', state.col)
+	emit({ t: 'color', show: myShow() })
 }
 
 /**
@@ -835,7 +847,12 @@ function apply(d, from) {
 					}
 				}
 				if (m.pts.length + P.length > MAX_PTS_STROKE) {
-					return
+					if (m.tool !== 'laser') {
+						return
+					}
+					const excess = m.pts.length + P.length - MAX_PTS_STROKE
+					m.pts.splice(0, excess)
+					m.ts.splice(0, excess)
 				}
 				// нажим пера (необязательный `pr`, 0..1 на точку): толщина линии
 				const pr = Array.isArray(d.pr) && d.pr.length === P.length && (m.tool === 'marker' || m.tool === 'fade') ? d.pr.map((v) => num(v) ?? 0.5) : null
@@ -978,7 +995,35 @@ function apply(d, from) {
 					if (txt ? (num(r.x) === null || num(r.y) === null || typeof r.text !== 'string' || !r.text.trim() || r.text.length > MAX_TEXT || !TSIZE.includes(r.size)) : !okPts(r.pts, MAX_PTS_STROKE)) {
 						return
 					}
-					const m = addMark(show, r.author, r.id, r.tool, 0)
+					let m = show.marks.get(r.author + '/' + r.id)
+					if (m) {
+						// Live `s/p` may beat the joiner's `r`. Merge the snapshot's missing tail,
+						// but keep a newer live tail if packet delivery put it ahead of this snapshot.
+						if (m.tool !== r.tool || txt) {
+							return
+						}
+						const pts = pairs(r.pts)
+						const prefix = (a, b) => a.length <= b.length && a.every((p, i) => p[0] === b[i][0] && p[1] === b[i][1])
+						if (prefix(m.pts, pts)) {
+							let changed = m.pts.length !== pts.length
+							if (changed) {
+								m.pts = pts
+							}
+							if (Array.isArray(r.pr) && r.pr.length === pts.length && r.tool === 'marker') {
+								const pr = r.pr.map((v) => num(v) ?? 0.5)
+								changed ||= !m.pr || pr.some((v, i) => m.pr[i] !== v)
+								m.pr = pr
+							} else if (changed) {
+								delete m.pr
+							}
+							changed && emit({ t: 'pts', show, mark: m })
+						}
+						if (!m.done) {
+							r.u === 1 ? idle(show, m, r.author) : endMark(show, m)
+						}
+						return
+					}
+					m = addMark(show, r.author, r.id, r.tool, 0)
 					if (!m) {
 						return
 					}
@@ -1814,7 +1859,16 @@ export function watchCall() {
 	let n = 0
 	views++
 	const room = useTokenStore().token
-	room !== gdRoom && (state.gd = true) && (gdOk = '') // запрет гостям — только в своей комнате (NAS_CLOUD#110 В6)
+	if (room !== gdRoom) {
+		// Смена комнаты может смонтировать новый CallView до отложенного leaveBoard старой.
+		// Сбрасываем локальную доску здесь, не отправляя старый ключ в сигналинг новой комнаты.
+		if (isBoard(myK)) {
+			dropMine()
+		}
+		state.board && boardGone(state.board)
+		Object.assign(state, { board: null, bg: null, gd: true })
+		gdOk = ''
+	}
 	gdRoom = room
 	const seen = setInterval(() => {
 		const n = humans().length
