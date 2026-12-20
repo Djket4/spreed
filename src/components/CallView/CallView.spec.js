@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
-import { subscribe } from '@nextcloud/event-bus'
+import { emit, subscribe } from '@nextcloud/event-bus'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
@@ -11,7 +11,7 @@ import { defineComponent, h, onMounted, reactive } from 'vue'
 import CallView from './CallView.vue'
 import { SIMULCAST } from '../../constants.ts'
 import { useCallViewStore } from '../../stores/callView.ts'
-import { callParticipantCollection, localMediaModel } from '../../utils/webrtc/index.js'
+import { callParticipantCollection, localCallParticipantModel, localMediaModel } from '../../utils/webrtc/index.js'
 
 vi.mock('@nextcloud/event-bus', () => ({
 	EventBus: {
@@ -34,6 +34,7 @@ vi.mock('../../utils/webrtc/index.js', async () => ({
 		off: vi.fn(),
 	},
 	localCallParticipantModel: {
+		set: vi.fn(),
 		attributes: {
 			peerId: 'local-peer',
 		},
@@ -43,6 +44,7 @@ vi.mock('../../utils/webrtc/index.js', async () => ({
 			localScreen: null,
 			videoEnabled: false,
 		}),
+		enableAudio: vi.fn(),
 		disableAudio: vi.fn(),
 		disableVideo: vi.fn(),
 	},
@@ -53,6 +55,7 @@ describe('CallView.vue', () => {
 	let wrapper
 
 	beforeEach(() => {
+		subscribe.mockClear()
 		setActivePinia(createPinia())
 	})
 
@@ -82,6 +85,29 @@ describe('CallView.vue', () => {
 			},
 		})
 	}
+
+	test.each([true, false])('accepting a microphone request when audioAvailable=%s', async (available) => {
+		localMediaModel.attributes.audioAvailable = available
+		localCallParticipantModel.attributes.askUnmute = true
+		try {
+			wrapper = mountCallView()
+			emit.mockClear()
+			localMediaModel.enableAudio.mockClear()
+			localCallParticipantModel.set.mockClear()
+			await wrapper.get('.k4-ask-unmute button').trigger('click')
+			expect(localCallParticipantModel.set).toHaveBeenCalledWith('askUnmute', false)
+			if (available) {
+				expect(localMediaModel.enableAudio).toHaveBeenCalledOnce()
+				expect(emit).not.toHaveBeenCalledWith('talk:media-settings:show')
+			} else {
+				expect(localMediaModel.enableAudio).not.toHaveBeenCalled()
+				expect(emit).toHaveBeenCalledWith('talk:media-settings:show')
+			}
+		} finally {
+			delete localCallParticipantModel.attributes.askUnmute
+			delete localMediaModel.attributes.audioAvailable
+		}
+	})
 
 	test('k4-unpin-video event unpins the video', async () => {
 		wrapper = mountCallView()

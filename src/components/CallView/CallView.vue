@@ -201,7 +201,7 @@
 
 <script>
 import { showMessage } from '@nextcloud/dialogs'
-import { subscribe, unsubscribe } from '@nextcloud/event-bus'
+import { emit, subscribe, unsubscribe } from '@nextcloud/event-bus'
 import { loadState } from '@nextcloud/initial-state'
 import { t } from '@nextcloud/l10n'
 import debounce from 'debounce'
@@ -900,8 +900,12 @@ export default {
 		},
 
 		acceptAskUnmute() { // ket4tec (NAS_CLOUD#154)
-			localMediaModel.enableAudio()
 			localCallParticipantModel.set('askUnmute', false)
+			if (!localMediaModel.attributes.audioAvailable) {
+				emit('talk:media-settings:show')
+				return
+			}
+			localMediaModel.enableAudio()
 		},
 
 		// Placeholder data for devMode and screenshotMode

@@ -6,7 +6,7 @@
 <script setup lang="ts">
 import type { LocalCallParticipantModel, LocalMediaModel } from '../../types/index.ts'
 
-import { emit } from '@nextcloud/event-bus'
+import { emit, subscribe, unsubscribe } from '@nextcloud/event-bus'
 import { t } from '@nextcloud/l10n'
 import { useHotKey } from '@nextcloud/vue/composables/useHotKey'
 import { computed, ref, watch } from 'vue'
@@ -54,8 +54,15 @@ watch(sheetOpen, (open, _, onCleanup) => {
 			sheetOpen.value = false
 		}
 	}
+	const closeForSettings = () => {
+		sheetOpen.value = false
+	}
 	document.addEventListener('click', closeOutside, true)
-	onCleanup(() => document.removeEventListener('click', closeOutside, true))
+	subscribe('talk:media-settings:show', closeForSettings)
+	onCleanup(() => {
+		document.removeEventListener('click', closeOutside, true)
+		unsubscribe('talk:media-settings:show', closeForSettings)
+	})
 })
 
 const actorStore = useActorStore()
