@@ -94,7 +94,8 @@ class Listener implements IEventListener {
 	}
 
 	protected function revertUserStatusOnLeaveCall(BeforeParticipantModifiedEvent $event): void {
-		$this->statusManager->revertUserStatus($event->getParticipant()->getAttendee()->getActorId(), 'call', IUserStatus::BUSY);
+		// The single-user revert leaves the call status set if there was no previous status to restore.
+		$this->statusManager->revertMultipleUserStatus([$event->getParticipant()->getAttendee()->getActorId()], 'call', IUserStatus::BUSY);
 	}
 
 	protected function revertUserStatusOnEndCallForEveryone(CallEndedForEveryoneEvent $event): void {

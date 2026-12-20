@@ -68,4 +68,25 @@ class ListenerTest extends TestCase {
 
 		$this->listener->handle($this->joinCallEvent($room));
 	}
+
+	public function testRevertsInACallStatusWhenLeavingCall(): void {
+		$room = $this->createMock(Room::class);
+		$attendee = new Attendee();
+		$attendee->setActorType(Attendee::ACTOR_USERS);
+		$attendee->setActorId('user1');
+
+		$event = $this->createMock(BeforeParticipantModifiedEvent::class);
+		$event->method('getRoom')->willReturn($room);
+		$event->method('getParticipant')->willReturn(new Participant($room, $attendee, null));
+		$event->method('getProperty')->willReturn(AParticipantModifiedEvent::PROPERTY_IN_CALL);
+		$event->method('getOldValue')->willReturn(Participant::FLAG_IN_CALL);
+		$event->method('getNewValue')->willReturn(Participant::FLAG_DISCONNECTED);
+
+		$this->statusManager->expects(self::once())
+			->method('revertMultipleUserStatus')
+			->with(['user1'], 'call', IUserStatus::BUSY);
+		$this->statusManager->expects(self::never())->method('revertUserStatus');
+
+		$this->listener->handle($event);
+	}
 }
