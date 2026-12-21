@@ -1664,10 +1664,10 @@ export function initWebRtc(signaling, _callParticipantCollection, _localCallPart
 	function getCallFlagsFromLocalMedia() {
 		let callFlags = PARTICIPANT.CALL_FLAG.IN_CALL
 
-		if (webrtc.webrtc.localStreams.some((stream) => stream.getAudioTracks().some((track) => track.readyState === 'live'))) {
+		if (webrtc.webrtc.localStreams.some((stream) => stream?.getAudioTracks().some((track) => track.readyState === 'live'))) {
 			callFlags |= PARTICIPANT.CALL_FLAG.WITH_AUDIO
 		}
-		if (webrtc.webrtc.localStreams.some((stream) => stream.getVideoTracks().some((track) => track.readyState === 'live'))) {
+		if (webrtc.webrtc.localStreams.some((stream) => stream?.getVideoTracks().some((track) => track.readyState === 'live'))) {
 			callFlags |= PARTICIPANT.CALL_FLAG.WITH_VIDEO
 		}
 
@@ -1684,7 +1684,7 @@ export function initWebRtc(signaling, _callParticipantCollection, _localCallPart
 
 	/** Observe ended tracks, including when no replacement event arrives. */
 	function watchLocalTracks() {
-		const tracks = webrtc.webrtc.localStreams.flatMap((stream) => stream.getTracks())
+		const tracks = webrtc.webrtc.localStreams.flatMap((stream) => stream?.getTracks() ?? [])
 		for (const track of observedTracks) {
 			if (!tracks.includes(track)) {
 				track.removeEventListener('ended', onTrackEnded)

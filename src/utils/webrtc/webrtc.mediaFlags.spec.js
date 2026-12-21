@@ -70,6 +70,13 @@ describe('call media flag reconciliation (NAS_CLOUD#808)', () => {
 	const leave = () => handlers.leaveCall.at(-1)('room', false)
 	const replace = (track) => mediaHandlers.localTrackReplaced[0](track)
 
+	it('joins as a listener without a capture stream', () => {
+		signal.flags = 1
+		media.localStreams = [null]
+		join()
+		expect(signal.updateCurrentCallFlags).not.toHaveBeenCalled()
+	})
+
 	it('serializes a delayed acknowledgement and corrects it for the restored track', async () => {
 		join()
 		tracks.audio = false
