@@ -20,6 +20,13 @@ import { useDevices } from '../useDevices.js'
 let player
 
 vi.mock('../../components/TopBar/CallButton.vue', () => ({ default: {} }))
+const platform = vi.hoisted(() => ({ ios: false }))
+vi.mock('../../utils/browserCheck.ts', async (importOriginal) => ({
+	...await importOriginal(),
+	get isIOS() {
+		return platform.ios
+	},
+}))
 
 vi.mock('../../utils/media/effects/virtual-background/VideoStreamBackgroundEffect.js', () => ({
 	default: class {
@@ -41,6 +48,7 @@ vi.mock('../../utils/webrtc/index.js', async () => {
 })
 
 afterEach(() => {
+	platform.ios = false
 	vi.clearAllMocks()
 	vi.restoreAllMocks()
 	vi.unstubAllGlobals()
@@ -145,6 +153,36 @@ function mockStream(...tracks) {
 		getVideoTracks: () => tracks.filter((track) => track.kind === 'video'),
 	})
 }
+
+test.each([[true, true], [true, false], [false, true]])('audio preview preserves active tracks only on iOS (iOS: %s, enabled: %s)', async (ios, enabled) => {
+	platform.ios = ios
+	const previousInput = mediaDevicesManager.attributes.audioInputId
+	setActivePinia(createPinia())
+	vi.spyOn(VirtualBackground, 'isSupported').mockReturnValue(false)
+	const oldTrack = Object.assign(mockTrack('audio'), { enabled, readyState: 'live', id: 'old' })
+	const previewTrack = Object.assign(mockTrack('audio'), { enabled: true, readyState: 'live', id: 'preview' })
+	const mediaDevices = new EventTarget()
+	mediaDevices.enumerateDevices = vi.fn().mockResolvedValue([{ kind: 'audioinput', deviceId: 'new-device', label: 'New' }])
+	mediaDevices.getUserMedia = vi.fn().mockResolvedValue(mockStream(previewTrack))
+	vi.stubGlobal('navigator', { mediaDevices })
+	mediaDevicesManager.attributes.audioInputId = 'new-device'
+	mediaDevicesManager._registerStream(mockStream(oldTrack))
+	const scope = effectScope()
+	const devices = scope.run(() => useDevices())
+	const permissions = PARTICIPANT.PERMISSIONS.PUBLISH_AUDIO
+	try {
+		devices.subscribeToDevices(permissions)
+		await flushPromises()
+		expect(mediaDevices.getUserMedia).toHaveBeenCalled()
+		expect(oldTrack.stop).toHaveBeenCalledTimes(ios ? 0 : 1)
+		expect(oldTrack.enabled).toBe(enabled)
+	} finally {
+		devices.unsubscribeFromDevices(permissions)
+		mediaDevicesManager.attributes.audioInputId = previousInput
+		mediaDevicesManager._tracks = mediaDevicesManager._tracks.filter((track) => track !== oldTrack && track !== previewTrack)
+		scope.stop()
+	}
+})
 
 test.each([
 	{ scenario: 'close without reopening', earlyKind: null, reopen: false },
