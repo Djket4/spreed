@@ -20,9 +20,15 @@ import { useDevices } from '../useDevices.js'
 let player
 
 vi.mock('../../components/TopBar/CallButton.vue', () => ({ default: {} }))
-const platform = vi.hoisted(() => ({ ios: false }))
+const platform = vi.hoisted(() => ({ ios: false, chromium: false, safari: false }))
 vi.mock('../../utils/browserCheck.ts', async (importOriginal) => ({
 	...await importOriginal(),
+	get isSafari() {
+		return platform.safari
+	},
+	get isChromium() {
+		return platform.chromium
+	},
 	get isIOS() {
 		return platform.ios
 	},
@@ -49,6 +55,8 @@ vi.mock('../../utils/webrtc/index.js', async () => {
 
 afterEach(() => {
 	platform.ios = false
+	platform.chromium = false
+	platform.safari = false
 	vi.clearAllMocks()
 	vi.restoreAllMocks()
 	vi.unstubAllGlobals()
@@ -154,8 +162,33 @@ function mockStream(...tracks) {
 	})
 }
 
-test.each([[true, true], [true, false], [false, true]])('audio preview preserves active tracks only on iOS (iOS: %s, enabled: %s)', async (ios, enabled) => {
+test.each([true, false])('changing the input keeps a muted call muted (phone: %s)', (phoneSetup) => {
+	const panel = {
+		phoneSetup,
+		tabContent: 'devices',
+		isInCall: true,
+		audioOn: false,
+		settingsStore: { startWithoutMedia: false },
+		toggleAudio: vi.fn(),
+		updatePreferences: vi.fn(),
+	}
+	MediaSettings.methods.handleAudioInputIdChange.call(panel, 'usb')
+	MediaSettings.watch.audioInputId.call(panel, 'usb')
+	expect(panel.audioInputId).toBe('usb')
+	expect(panel.toggleAudio).not.toHaveBeenCalled()
+})
+
+test.each([
+	[true, false, true],
+	[true, false, false],
+	[false, true, true],
+	[false, true, false],
+	[false, false, true],
+	[false, true, true, true],
+])('audio preview respects concurrent capture (iOS: %s, Chromium: %s, enabled: %s)', async (ios, chromium, enabled, safari = false) => {
+	platform.safari = safari
 	platform.ios = ios
+	platform.chromium = chromium
 	const previousInput = mediaDevicesManager.attributes.audioInputId
 	setActivePinia(createPinia())
 	vi.spyOn(VirtualBackground, 'isSupported').mockReturnValue(false)
@@ -174,7 +207,7 @@ test.each([[true, true], [true, false], [false, true]])('audio preview preserves
 		devices.subscribeToDevices(permissions)
 		await flushPromises()
 		expect(mediaDevices.getUserMedia).toHaveBeenCalled()
-		expect(oldTrack.stop).toHaveBeenCalledTimes(ios ? 0 : 1)
+		expect(oldTrack.stop).toHaveBeenCalledTimes(ios || (chromium && !safari) ? 0 : 1)
 		expect(oldTrack.enabled).toBe(enabled)
 	} finally {
 		devices.unsubscribeFromDevices(permissions)

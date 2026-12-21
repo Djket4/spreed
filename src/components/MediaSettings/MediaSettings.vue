@@ -764,7 +764,7 @@ export default {
 		},
 
 		audioInputId(audioInputId) {
-			if (this.tabContent === 'devices' && audioInputId && !this.audioOn
+			if (!this.isInCall && this.tabContent === 'devices' && audioInputId && !this.audioOn
 				&& !this.settingsStore.startWithoutMedia) {
 				this.toggleAudio()
 			}
@@ -1138,7 +1138,7 @@ export default {
 				return
 			}
 			this.audioInputId = audioInputId
-			if (this.phoneSetup && !this.audioOn) {
+			if (this.phoneSetup && !this.isInCall && !this.audioOn) {
 				this.toggleAudio()
 			}
 			this.audioDeviceStateChanged = true
