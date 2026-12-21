@@ -4,7 +4,8 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const mocks = vi.hoisted(() => ({ instance: null }))
+const mocks = vi.hoisted(() => ({ instance: null, k4log: vi.fn() }))
+vi.mock('../k4log.js', () => ({ k4log: mocks.k4log }))
 vi.mock('./simplewebrtc/simplewebrtc.js', () => ({
 	default: function() { return mocks.instance },
 }))
@@ -28,6 +29,7 @@ describe('call media flag reconciliation (NAS_CLOUD#808)', () => {
 	const tick = async (ms = 0) => vi.advanceTimersByTimeAsync(ms)
 	beforeEach(() => {
 		vi.useFakeTimers()
+		mocks.k4log.mockClear()
 		handlers = {}
 		mediaHandlers = {}
 		tracks = { audio: true, video: false, track: new EventTarget() }
@@ -91,6 +93,8 @@ describe('call media flag reconciliation (NAS_CLOUD#808)', () => {
 		pending[1].resolve()
 		await tick()
 		expect(signal.flags).toBe(3)
+		expect(mocks.k4log).toHaveBeenCalledWith('audio.flags.updated', { flags: 1 })
+		expect(mocks.k4log).toHaveBeenCalledWith('audio.flags.updated', { flags: 3 })
 	})
 
 	it('retries a lost response even when the last confirmed flag matches the restored track', async () => {
@@ -101,6 +105,7 @@ describe('call media flag reconciliation (NAS_CLOUD#808)', () => {
 		tracks.audio = true
 		pending[0].reject(new Error('timeout'))
 		await tick(5000)
+		expect(mocks.k4log).toHaveBeenCalledWith('audio.flags.failed', { flags: 1 })
 		expect(pending.map((p) => p.flags)).toEqual([1, 3])
 		pending[1].resolve()
 		await tick()
@@ -129,6 +134,7 @@ describe('call media flag reconciliation (NAS_CLOUD#808)', () => {
 		pending[0].reject(new Error('late response'))
 		await tick(10000)
 		expect(pending).toHaveLength(1)
+		expect(mocks.k4log).not.toHaveBeenCalledWith('audio.flags.failed', expect.anything())
 	})
 
 	it('limits retries on persistent failures and resumes when the track changes', async () => {
@@ -180,11 +186,33 @@ describe('call media flag reconciliation (NAS_CLOUD#808)', () => {
 		expect(signal.requestOffer).not.toHaveBeenCalled()
 		handlers.usersInRoom.at(-2)(users(3))
 		expect(signal.requestOffer).toHaveBeenCalledTimes(1)
+		expect(mocks.k4log).toHaveBeenCalledWith('media.subscription.requested', { id: 'remote' })
 		handlers.usersInRoom.at(-2)(users(3))
 		expect(signal.requestOffer).toHaveBeenCalledTimes(1)
 		media.getPeers.mockReturnValue([{}])
 		// No extra request is sent when a peer already exists.
 		handlers.usersInRoom.at(-2)(users(3))
 		expect(signal.requestOffer).toHaveBeenCalledTimes(1)
+	})
+
+	it('logs an incoming audio track once and ignores events after leaving', () => {
+		handlers.beforeJoinCall.at(-1)('room')
+		const peer = { id: 'remote', type: 'video', stream: { getAudioTracks: () => [{}], getVideoTracks: () => [] } }
+		mediaHandlers.peerStreamAdded[0](peer)
+		mediaHandlers.peerStreamAdded[0](peer)
+		expect(mocks.k4log.mock.calls.filter(([event]) => event === 'audio.track.received')).toEqual([['audio.track.received', { id: 'remote' }]])
+		handlers.beforeLeaveCall.forEach((handler) => handler('room', false))
+		mediaHandlers.peerStreamAdded[0]({ ...peer })
+		expect(mocks.k4log.mock.calls.filter(([event]) => event === 'audio.track.received')).toHaveLength(1)
+	})
+
+	it('does not log a late successful update after leaving starts', async () => {
+		join()
+		tracks.audio = false
+		replace(null)
+		handlers.beforeLeaveCall.forEach((handler) => handler('room', false))
+		pending[0].resolve()
+		await tick()
+		expect(mocks.k4log).not.toHaveBeenCalledWith('audio.flags.updated', expect.anything())
 	})
 })
