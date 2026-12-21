@@ -13,7 +13,7 @@ import {
 	populateMediaDevicesPreferences,
 	promoteMediaDevice,
 } from '../../services/mediaDevicePreferences.ts'
-import { isSafari } from '../browserCheck.ts'
+import { isIOS, isSafari } from '../browserCheck.ts'
 import { calllog } from '../calllog.js'
 import EmitterMixin from '../EmitterMixin.js'
 import { k4log } from '../k4log.js'
@@ -210,8 +210,33 @@ MediaDevicesManager.prototype = {
 		this._trigger('change:' + key, [value])
 
 		this._storeDeviceId(key, value)
+		if (key === 'audioOutputId' && value) {
+			this._selectPairedAirPodsInput(value)
+		}
 
 		console.debug('Storing device selection in the browser storage: ', key, value)
+	},
+
+	_selectPairedAirPodsInput(outputId) {
+		if (!isIOS || !this.isAudioOutputSelectSupported || BrowserStorage.getItem('audioInputId')
+			|| this.attributes.audioInputId === null || this.attributes.audioInputId === undefined) {
+			return
+		}
+		const audioTracks = this._tracks.filter((track) => track.kind === 'audio' && track.readyState === 'live')
+		if (!audioTracks.length || audioTracks.some((track) => !track.enabled)) {
+			return
+		}
+		const output = this.attributes.devices.find((device) => device.kind === 'audiooutput' && device.deviceId === outputId)
+		if (!output?.groupId || !/airpods/i.test(output.label) || /carplay/i.test(output.label)) {
+			return
+		}
+		const inputs = this.attributes.devices.filter((device) => device.kind === 'audioinput' && device.groupId === output.groupId && device.deviceId)
+		const outputs = this.attributes.devices.filter((device) => device.kind === 'audiooutput' && device.groupId === output.groupId && device.deviceId)
+		if (inputs.length !== 1 || outputs.length !== 1 || /carplay/i.test(inputs[0].label) || inputs[0].deviceId === this.attributes.audioInputId) {
+			return
+		}
+		this.attributes.audioInputId = inputs[0].deviceId
+		this._trigger('change:audioInputId', [inputs[0].deviceId])
 	},
 
 	_storeDeviceId(key, value) {
@@ -523,21 +548,23 @@ MediaDevicesManager.prototype = {
 	 * @param {object} constraints the constraints specifying
 	 *        the media to request.
 	 * @param {'preview'|'callstart'|'callchange'|'callended'} [source] fixed caller label for the call log
+	 * @param {object} [options] capture options
+	 * @param {boolean} [options.preserveExistingTracks] keep existing tracks alive while attempting recovery
 	 * @return {Promise} resolved with a MediaStream object when successful, or
 	 *          rejected with a DOMException in case of error.
 	 */
-	getUserMedia(constraints, source) {
+	getUserMedia(constraints, source, options = {}) {
 		if (!this.isSupported()) {
 			return new Promise((resolve, reject) => {
 				reject(new DOMException('MediaDevicesManager is not supported', 'NotSupportedError'))
 			})
 		}
 
-		const requestMedia = () => this._getUserMediaInternal(constraints, source)
+		const requestMedia = () => this._getUserMediaInternal(constraints, source, options)
 		return this._pendingEnumerateDevicesPromise?.then(requestMedia, requestMedia) ?? requestMedia()
 	},
 
-	_getUserMediaInternal(constraints, source) {
+	_getUserMediaInternal(constraints, source, options = {}) {
 		// Relaxed constraints or deviceId is not specified
 		if (constraints.audio && (constraints.audio === true || !constraints.audio.deviceId)) {
 			if (this.attributes.audioInputId === null) {
@@ -574,7 +601,9 @@ MediaDevicesManager.prototype = {
 			}
 		}
 
-		this._stopIncompatibleTracks(constraints)
+		if (!options.preserveExistingTracks) {
+			this._stopIncompatibleTracks(constraints)
+		}
 
 		return this._getUserMediaWithCameraFallback(constraints).then((stream) => {
 			calllog('gum_ok', { a: stream.getAudioTracks().length, v: stream.getVideoTracks().length, src: source })

@@ -76,6 +76,137 @@ function newMediaStreamMock(id) {
 	return new MediaStreamMock()
 }
 
+describe('foreground microphone recovery', () => {
+	let source
+	let track
+	let query
+
+	beforeEach(() => {
+		vi.useFakeTimers()
+		vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+		query = vi.fn().mockResolvedValue({ state: 'granted' })
+		vi.stubGlobal('navigator', { permissions: { query } })
+		vi.spyOn(mediaDevicesManager, 'get').mockReturnValue('audio-device')
+		source = new MediaDevicesSource()
+		source._active = true
+		track = Object.assign(newMediaStreamTrackMock('old', 'audio'), { enabled: true, muted: true })
+		source._setOutputTrack('audio', track)
+	})
+
+	afterEach(() => {
+		source.stop()
+		vi.useRealTimers()
+		vi.unstubAllGlobals()
+		vi.restoreAllMocks()
+	})
+
+	test('reacquires once after the grace period when still muted', async () => {
+		const replacement = Object.assign(newMediaStreamTrackMock('new', 'audio'), { enabled: true, muted: false })
+		const stream = newMediaStreamMock('replacement')
+		stream._tracks.push(replacement)
+		const capture = vi.spyOn(mediaDevicesManager, 'getUserMedia').mockResolvedValue(stream)
+		source._handleVisibilityChanged()
+		source._handleVisibilityChanged()
+		await vi.advanceTimersByTimeAsync(3000)
+		expect(capture).toHaveBeenCalledTimes(1)
+		expect(source.getOutputTrack('audio')).toBe(replacement)
+	})
+
+	test('recovers when mute arrives after the page becomes visible', async () => {
+		const replacement = Object.assign(newMediaStreamTrackMock('new', 'audio'), { enabled: true, muted: false })
+		const stream = newMediaStreamMock('replacement')
+		stream._tracks.push(replacement)
+		const capture = vi.spyOn(mediaDevicesManager, 'getUserMedia').mockResolvedValue(stream)
+		track.muted = false
+		source._handleVisibilityChanged()
+		track.muted = true
+		await vi.advanceTimersByTimeAsync(3000)
+		expect(capture).toHaveBeenCalledOnce()
+		expect(source.getOutputTrack('audio')).toBe(replacement)
+	})
+
+	test.each(['resumed', 'disabled', 'no permission', 'stopped'])('does not request capture when %s', async (condition) => {
+		const capture = vi.spyOn(mediaDevicesManager, 'getUserMedia')
+		source._handleVisibilityChanged()
+		if (condition === 'resumed') {
+			track.muted = false
+		}
+		if (condition === 'disabled') {
+			track.enabled = false
+		}
+		if (condition === 'no permission') {
+			query.mockResolvedValue({ state: 'prompt' })
+		}
+		if (condition === 'stopped') {
+			source.stop()
+		}
+		await vi.advanceTimersByTimeAsync(3000)
+		expect(capture).not.toHaveBeenCalled()
+	})
+
+	test('keeps the existing track when recovery fails', async () => {
+		vi.spyOn(mediaDevicesManager, 'getUserMedia').mockRejectedValue(new Error('failed'))
+		source._handleVisibilityChanged()
+		await vi.advanceTimersByTimeAsync(3000)
+		expect(source.getOutputTrack('audio')).toBe(track)
+		expect(track.stop).not.toHaveBeenCalled()
+	})
+
+	test('discards the replacement if the original recovers while capture is pending', async () => {
+		let resolveCapture
+		vi.spyOn(mediaDevicesManager, 'getUserMedia').mockReturnValue(new Promise((resolve) => {
+			resolveCapture = resolve
+		}))
+		source._handleVisibilityChanged()
+		await vi.advanceTimersByTimeAsync(3000)
+		track.muted = false
+		const replacement = newMediaStreamTrackMock('new', 'audio')
+		const stream = newMediaStreamMock('replacement')
+		stream._tracks.push(replacement)
+		resolveCapture(stream)
+		await vi.advanceTimersByTimeAsync(0)
+		expect(source.getOutputTrack('audio')).toBe(track)
+		expect(replacement.stop).toHaveBeenCalledOnce()
+	})
+})
+
+test('real manager keeps an incompatible existing track when foreground recovery is denied', async () => {
+	vi.useFakeTimers()
+	vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+	const getUserMedia = vi.fn().mockRejectedValue(new DOMException('Denied', 'NotAllowedError'))
+	vi.stubGlobal('navigator', {
+		permissions: { query: vi.fn().mockResolvedValue({ state: 'granted' }) },
+		mediaDevices: { getUserMedia, enumerateDevices: vi.fn().mockResolvedValue([]) },
+	})
+	const savedTracks = mediaDevicesManager._tracks
+	const savedInput = mediaDevicesManager.attributes.audioInputId
+	const savedPending = mediaDevicesManager._pendingEnumerateDevicesPromise
+	const track = Object.assign(newMediaStreamTrackMock('existing', 'audio'), { enabled: true, muted: true, readyState: 'live' })
+	// echoCancellation is absent, so the normal incompatibility check would stop this track.
+	track.getSettings.mockReturnValue({ deviceId: 'audio-device' })
+	mediaDevicesManager._tracks = [track]
+	mediaDevicesManager.attributes.audioInputId = 'audio-device'
+	mediaDevicesManager._pendingEnumerateDevicesPromise = null
+	const source = new MediaDevicesSource()
+	source._active = true
+	source._setOutputTrack('audio', track)
+	try {
+		source._handleVisibilityChanged()
+		await vi.advanceTimersByTimeAsync(3000)
+		expect(getUserMedia).toHaveBeenCalledOnce()
+		expect(track.stop).not.toHaveBeenCalled()
+		expect(source.getOutputTrack('audio')).toBe(track)
+	} finally {
+		source.stop()
+		mediaDevicesManager._tracks = savedTracks
+		mediaDevicesManager.attributes.audioInputId = savedInput
+		mediaDevicesManager._pendingEnumerateDevicesPromise = savedPending
+		vi.useRealTimers()
+		vi.unstubAllGlobals()
+		vi.restoreAllMocks()
+	}
+})
+
 describe('MediaDevicesSource', () => {
 	let mediaDevicesSource
 	let retryNoVideoCallback
