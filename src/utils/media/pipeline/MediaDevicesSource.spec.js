@@ -5,7 +5,10 @@
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest'
 import { mediaDevicesManager } from '../../webrtc/index.js'
+import { LocalMediaModel } from '../../webrtc/models/LocalMediaModel.js'
 import MediaDevicesSource, { START_VIDEO_CONSTRAINTS } from './MediaDevicesSource.js'
+import TrackEnabler from './TrackEnabler.js'
+import TrackToStream from './TrackToStream.js'
 
 /**
  * Helper function to create MediaStreamTrack mocks with just the attributes and
@@ -112,6 +115,45 @@ describe('foreground microphone recovery', () => {
 		expect(source.getOutputTrack('audio')).toBe(replacement)
 	})
 
+	test.each([['foreground', true], ['device change', true], ['device change', false]])(
+		'replacement through the pipeline preserves %s microphone enabled=%s',
+		async (mode, enabled) => {
+			vi.stubGlobal('MediaStream', class {
+				tracks = []
+				addTrack(t) { this.tracks.push(t) }
+				removeTrack(t) { this.tracks = this.tracks.filter((item) => item !== t) }
+				getTracks() { return this.tracks }
+				getAudioTracks() { return this.tracks.filter((t) => t.kind === 'audio') }
+				getVideoTracks() { return [] }
+			})
+			const enabler = new TrackEnabler()
+			const sink = new TrackToStream()
+			sink.addInputTrackSlot('audio')
+			enabler.setEnabled(enabled)
+			source.connectTrackSink('audio', enabler)
+			enabler.connectTrackSink('default', sink, 'audio')
+			const model = new LocalMediaModel()
+			model._webRtc = { mute: () => enabler.setEnabled(false), pauseVideo: vi.fn(), emit: vi.fn() }
+			sink.on('trackReplaced', () => model._handleLocalStreamChanged(sink.getStream()))
+			track.stop.mockImplementation(() => track._endedEventHandlers.slice().forEach((handler) => handler()))
+			const replacement = Object.assign(newMediaStreamTrackMock('new', 'audio'), { enabled: true })
+			const stream = newMediaStreamMock('replacement')
+			stream._tracks.push(replacement)
+			const capture = vi.spyOn(mediaDevicesManager, 'getUserMedia').mockResolvedValue(stream)
+			if (mode === 'foreground') {
+				source._handleVisibilityChanged()
+				await vi.advanceTimersByTimeAsync(3000)
+			} else {
+				source._handleAudioInputIdChanged(mediaDevicesManager, 'other-device')
+				await vi.advanceTimersByTimeAsync(0)
+			}
+			expect(capture).toHaveBeenCalledWith({ audio: true }, 'callchange', { preserveExistingTracks: true })
+			expect(replacement.enabled).toBe(enabled)
+			expect(model.get('audioEnabled')).toBe(enabled)
+			expect(track.stop).toHaveBeenCalledOnce()
+		},
+	)
+
 	test('recovers when mute arrives after the page becomes visible', async () => {
 		const replacement = Object.assign(newMediaStreamTrackMock('new', 'audio'), { enabled: true, muted: false })
 		const stream = newMediaStreamMock('replacement')
@@ -168,6 +210,35 @@ describe('foreground microphone recovery', () => {
 		expect(source.getOutputTrack('audio')).toBe(track)
 		expect(replacement.stop).toHaveBeenCalledOnce()
 	})
+
+	test.each(['disabled', 'hidden', 'disallowed', 'device changed'])(
+		'discards foreground capture when %s while pending',
+		async (condition) => {
+			let resolveCapture
+			const capture = vi.spyOn(mediaDevicesManager, 'getUserMedia').mockReturnValueOnce(new Promise((resolve) => {
+				resolveCapture = resolve
+			})).mockRejectedValue(new Error('next capture failed'))
+			source._handleVisibilityChanged()
+			await vi.advanceTimersByTimeAsync(3000)
+			if (condition === 'disabled') {
+				track.enabled = false
+			} else if (condition === 'hidden') {
+				vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+			} else if (condition === 'disallowed') {
+				source.setAudioAllowed(false)
+			} else if (condition === 'device changed') {
+				source._handleAudioInputIdChanged(mediaDevicesManager, 'new-device')
+			}
+			const replacement = newMediaStreamTrackMock('new', 'audio')
+			const stream = newMediaStreamMock('replacement')
+			stream._tracks.push(replacement)
+			resolveCapture(stream)
+			await vi.advanceTimersByTimeAsync(0)
+			expect(replacement.stop).toHaveBeenCalledOnce()
+			expect(source.getOutputTrack('audio')).not.toBe(replacement)
+			expect(capture).toHaveBeenCalled()
+		},
+	)
 })
 
 test('real manager keeps an incompatible existing track when foreground recovery is denied', async () => {

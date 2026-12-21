@@ -414,7 +414,7 @@ export default class MediaDevicesSource extends TrackSource {
 
 		const generation = this._captureGeneration
 		const originalAudioTrack = this.getOutputTrack('audio')
-		const capture = force
+		const capture = originalAudioTrack
 			? mediaDevicesManager.getUserMedia({ audio: true }, source, { preserveExistingTracks: true })
 			: mediaDevicesManager.getUserMedia({ audio: true }, source)
 		capture.then((stream) => {
@@ -422,7 +422,8 @@ export default class MediaDevicesSource extends TrackSource {
 				return
 			}
 			if (!this._audioAllowed || (force && (document.visibilityState !== 'visible'
-				|| this.getOutputTrack('audio') !== originalAudioTrack || !originalAudioTrack?.enabled || !originalAudioTrack.muted))) {
+				|| this.getOutputTrack('audio') !== originalAudioTrack || !originalAudioTrack?.enabled || !originalAudioTrack.muted
+				|| this._pendingAudioInputIdChangedCount > 1))) {
 				stream.getTracks().forEach((t) => t.stop())
 				resetPendingAudioInputIdChangedCount()
 
@@ -436,10 +437,9 @@ export default class MediaDevicesSource extends TrackSource {
 				console.error('More than a single audio track returned by getUserMedia, only the first one will be used')
 			}
 
-			if (this.getOutputTrack('audio')) {
-				this.getOutputTrack('audio').stop()
-			}
+			const previousTrack = this.getOutputTrack('audio')
 			this._setOutputTrack('audio', track)
+			previousTrack?.stop()
 
 			resetPendingAudioInputIdChangedCount()
 		}).catch(() => {
