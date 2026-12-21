@@ -10,7 +10,7 @@ import { computed, markRaw, onScopeDispose, ref, watch } from 'vue'
 import { PARTICIPANT } from '../constants.ts'
 import { useSoundsStore } from '../stores/sounds.js'
 import attachMediaStream from '../utils/attachmediastream.js'
-import { isChromium, isIOS } from '../utils/browserCheck.ts'
+import { isChromium, isIOS, isSafari } from '../utils/browserCheck.ts'
 import FaceFrame from '../utils/media/pipeline/FaceFrame.js'
 import { START_VIDEO_CONSTRAINTS } from '../utils/media/pipeline/MediaDevicesSource.js'
 import TrackToStream from '../utils/media/pipeline/TrackToStream.js'
@@ -484,9 +484,9 @@ export const useDevices = createSharedComposable(function() {
 		const capture = { cancelled: false, refresh: false }
 		pendingAudioCapture = capture
 
-		// On iOS the call can be switching input at the same time as the preview.
+		// On iOS and Chromium the call can be switching input at the same time as the preview.
 		// Do not let the preview stop its track before the call replaces it.
-		mediaDevicesManager.getUserMedia({ audio: true }, 'preview', { preserveExistingTracks: isIOS })
+		mediaDevicesManager.getUserMedia({ audio: true }, 'preview', { preserveExistingTracks: isIOS || (isChromium && !isSafari) })
 			.then((stream) => {
 				if (capture.cancelled) {
 					stream.getTracks().forEach((track) => track.stop())
