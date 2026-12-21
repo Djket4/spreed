@@ -87,6 +87,7 @@ function Base(settings) {
 	this.currentRoomToken = null
 	this.currentCallToken = null
 	this.currentCallFlags = null
+	this.callFlagsGeneration = 0
 	this.currentCallSilent = null
 	this.currentCallSilentFor = []
 	this.currentCallRecordingConsent = null
@@ -176,6 +177,7 @@ Signaling.Base.prototype.getCurrentCallFlags = function() {
 }
 
 Signaling.Base.prototype._resetCurrentCallParameters = function() {
+	this.callFlagsGeneration++
 	this.currentCallToken = null
 	this.currentCallFlags = null
 	this.currentCallSilent = null
@@ -336,6 +338,7 @@ Signaling.Base.prototype.joinCall = async function(token, flags, silent, recordi
 			throw pendingJoin.cancellation
 		}
 		this.currentCallToken = token
+		this.callFlagsGeneration++
 		this.currentCallFlags = flags
 		this.currentCallSilent = silent
 		this.currentCallRecordingConsent = recordingConsent
@@ -365,10 +368,16 @@ Signaling.Base.prototype.updateCallFlags = function(token, flags) {
 			return
 		}
 
+		const sessionId = this.nextcloudSessionId
+		const generation = this.callFlagsGeneration
 		axios.put(generateOcsUrl('apps/spreed/api/v4/call/{token}', { token }), {
 			flags,
-		})
+		}, { timeout: 5000 })
 			.then(function() {
+				if (this.currentCallToken !== token || this.nextcloudSessionId !== sessionId || this.callFlagsGeneration !== generation) {
+					resolve()
+					return
+				}
 				this.currentCallFlags = flags
 				this._trigger('updateCallFlags', [token, flags])
 				resolve()

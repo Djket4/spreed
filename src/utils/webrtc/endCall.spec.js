@@ -13,7 +13,7 @@ vi.mock('./simplewebrtc/simplewebrtc.js', () => ({
 	default: class {
 		roomName = 'call-token'
 		on = vi.fn()
-		webrtc = { on: vi.fn(), hasAudioTrack: () => false, hasVideoTrack: () => false }
+		webrtc = { on: vi.fn(), localStreams: [] }
 		leaveCall = vi.fn(() => {
 			this.roomName = undefined
 		})

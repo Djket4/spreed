@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
-import { isChromium } from '../../browserCheck.ts'
+import { isChromium, isIOS } from '../../browserCheck.ts'
 import { mediaDevicesManager } from '../../webrtc/index.js'
 import TrackSource from './TrackSource.js'
 
@@ -61,6 +61,7 @@ export default class MediaDevicesSource extends TrackSource {
 
 		this._active = false
 		this._captureGeneration = 0
+		this._handleVisibilityChangedBound = this._handleVisibilityChanged.bind(this)
 	}
 
 	isAudioAllowed() {
@@ -198,6 +199,9 @@ export default class MediaDevicesSource extends TrackSource {
 
 		this._setOutputTrack('audio', audioTrack)
 		this._setOutputTrack('video', videoTrack)
+		if (isIOS) {
+			document.addEventListener('visibilitychange', this._handleVisibilityChangedBound)
+		}
 
 		mediaDevicesManager.on('change:audioInputId', this._handleAudioInputIdChangedBound)
 		mediaDevicesManager.on('change:videoInputId', this._handleVideoInputIdChangedBound)
@@ -279,6 +283,8 @@ export default class MediaDevicesSource extends TrackSource {
 
 	stop() {
 		this._active = false
+		document.removeEventListener('visibilitychange', this._handleVisibilityChangedBound)
+		clearTimeout(this._foregroundAudioTimer)
 		this._captureGeneration++
 		this._pendingAudioInputIdChangedCount = 0
 		this._pendingVideoInputIdChangedCount = 0
@@ -335,7 +341,35 @@ export default class MediaDevicesSource extends TrackSource {
 		constraints.video.frameRate = 60
 	}
 
-	_handleAudioInputIdChanged(mediaDevicesManager, audioInputId, source = 'callchange') {
+	_handleVisibilityChanged() {
+		clearTimeout(this._foregroundAudioTimer)
+		if (document.visibilityState !== 'visible') {
+			return
+		}
+		const track = this.getOutputTrack('audio')
+		if (!this._active || !this._audioAllowed || !track?.enabled) {
+			return
+		}
+		const generation = this._captureGeneration
+		this._foregroundAudioTimer = setTimeout(async () => {
+			// Never trigger a permission prompt during automatic recovery.
+			let permission
+			try {
+				permission = await navigator.permissions.query({ name: 'microphone' })
+			} catch {
+				return
+			}
+			if (permission.state !== 'granted' || !this._active || generation !== this._captureGeneration
+				|| document.visibilityState !== 'visible' || !this._audioAllowed
+				|| this.getOutputTrack('audio') !== track || !track.enabled || !track.muted
+				|| this._pendingAudioInputIdChangedCount || mediaDevicesManager.get('audioInputId') === null) {
+				return
+			}
+			this._handleAudioInputIdChanged(mediaDevicesManager, mediaDevicesManager.get('audioInputId'), 'callchange', true)
+		}, 3000)
+	}
+
+	_handleAudioInputIdChanged(mediaDevicesManager, audioInputId, source = 'callchange', force = false) {
 		if (!this._audioAllowed) {
 			return
 		}
@@ -369,7 +403,7 @@ export default class MediaDevicesSource extends TrackSource {
 			return
 		}
 
-		if (this.getOutputTrack('audio')) {
+		if (!force && this.getOutputTrack('audio')) {
 			const settings = this.getOutputTrack('audio').getSettings()
 			if (settings && settings.deviceId === audioInputId) {
 				resetPendingAudioInputIdChangedCount()
@@ -379,11 +413,16 @@ export default class MediaDevicesSource extends TrackSource {
 		}
 
 		const generation = this._captureGeneration
-		mediaDevicesManager.getUserMedia({ audio: true }, source).then((stream) => {
+		const originalAudioTrack = this.getOutputTrack('audio')
+		const capture = force
+			? mediaDevicesManager.getUserMedia({ audio: true }, source, { preserveExistingTracks: true })
+			: mediaDevicesManager.getUserMedia({ audio: true }, source)
+		capture.then((stream) => {
 			if (this._discardStaleCapture(generation, stream)) {
 				return
 			}
-			if (!this._audioAllowed) {
+			if (!this._audioAllowed || (force && (document.visibilityState !== 'visible'
+				|| this.getOutputTrack('audio') !== originalAudioTrack || !originalAudioTrack?.enabled || !originalAudioTrack.muted))) {
 				stream.getTracks().forEach((t) => t.stop())
 				resetPendingAudioInputIdChangedCount()
 
@@ -407,10 +446,12 @@ export default class MediaDevicesSource extends TrackSource {
 			if (generation !== this._captureGeneration) {
 				return
 			}
-			if (this.getOutputTrack('audio')) {
+			if (!force && this.getOutputTrack('audio')) {
 				this.getOutputTrack('audio').stop()
 			}
-			this._setOutputTrack('audio', null)
+			if (!force) {
+				this._setOutputTrack('audio', null)
+			}
 
 			resetPendingAudioInputIdChangedCount()
 		})

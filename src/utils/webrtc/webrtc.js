@@ -28,6 +28,7 @@ let webrtc
 const spreedPeerConnectionTable = []
 
 let previousUsersInRoom = []
+let stopCallFlagsReconciliation = null
 let usersInCallMapping = {}
 let ownPeer = null
 let ownScreenPeer = null
@@ -239,6 +240,24 @@ function userHasStreams(user) {
 }
 
 /**
+ * Request an MCU offer only when neither a peer nor an offer request exists.
+ *
+ * @param {object} signaling Signaling connection
+ * @param {object} user Remote participant
+ * @param {string} sessionId Remote session ID
+ */
+function requestMissingMcuOffer(signaling, user, sessionId) {
+	if (!userHasStreams(user) || webrtc.webrtc.getPeers(sessionId, 'video').length || delayedConnectionToPeer[sessionId]) {
+		return
+	}
+	signaling.requestOffer(user, 'video')
+	delayedConnectionToPeer[sessionId] = setInterval(function() {
+		console.debug('No offer received for peer, request offer again', sessionId)
+		signaling.requestOffer(user, 'video')
+	}, 10000)
+}
+
+/**
  * @param {object} signaling The signaling object
  * @param {Array} newUsers Newly added participants
  * @param {Array} disconnectedSessionIds Remove participants
@@ -341,18 +360,7 @@ function usersChanged(signaling, newUsers, disconnectedSessionIds, explicitIds) 
 
 		if (!webrtc.webrtc.getPeers(sessionId, 'video').length) {
 			if (useMcu && userHasStreams(user)) {
-				// TODO(jojo): Already create peer object to avoid duplicate offers.
-				signaling.requestOffer(user, 'video')
-
-				// Clearing the previous delayedConnectionToPeer should not be
-				// needed here, but just in case.
-				clearInterval(delayedConnectionToPeer[user.sessionId])
-
-				delayedConnectionToPeer[user.sessionId] = setInterval(function() {
-					console.debug('No offer received for new peer, request offer again', sessionId)
-
-					signaling.requestOffer(user, 'video')
-				}, 10000)
+				requestMissingMcuOffer(signaling, user, sessionId)
 			} else if (!useMcu && userHasStreams(selfInCall) && (!userHasStreams(user) || sessionId < currentSessionId)) {
 				// To avoid overloading the user joining a room (who previously called
 				// all the other participants), we decide who calls who by comparing
@@ -539,6 +547,14 @@ function usersInCallChanged(signaling, users) {
 			createScreensharingPeer(signaling, sessionId)
 		}
 		signaling._trigger('k4drawScreenReady', [currentSessionId])
+	}
+
+	if (signaling.hasFeature('mcu')) {
+		for (const id of currentUsersInRoom) {
+			if (previousUsersInRoom.includes(id)) {
+				requestMissingMcuOffer(signaling, userMapping[id], id)
+			}
+		}
 	}
 
 	const newSessionIds = arrayDiff(currentUsersInRoom, previousUsersInRoom)
@@ -1648,37 +1664,114 @@ export function initWebRtc(signaling, _callParticipantCollection, _localCallPart
 	function getCallFlagsFromLocalMedia() {
 		let callFlags = PARTICIPANT.CALL_FLAG.IN_CALL
 
-		if (webrtc.webrtc.hasAudioTrack()) {
+		if (webrtc.webrtc.localStreams.some((stream) => stream?.getAudioTracks().some((track) => track.readyState === 'live'))) {
 			callFlags |= PARTICIPANT.CALL_FLAG.WITH_AUDIO
 		}
-		if (webrtc.webrtc.hasVideoTrack()) {
+		if (webrtc.webrtc.localStreams.some((stream) => stream?.getVideoTracks().some((track) => track.readyState === 'live'))) {
 			callFlags |= PARTICIPANT.CALL_FLAG.WITH_VIDEO
 		}
 
 		return callFlags
 	}
 
-	signaling.on('joinCall', function(token) {
-		const expectedCallFlags = getCallFlagsFromLocalMedia()
+	let flagsUpdatePending = false
+	let flagsActive = false
+	let flagsUncertain = false
+	let flagsRetryTimer = null
+	let flagsGeneration = 0
+	let flagsFailures = 0
+	const observedTracks = new Set()
 
-		// If the current call flags do not match the expected ones (for
-		// example, if a new track is added during a forced reconnection the
-		// update would fail, and once joining the call finishes the flags for
-		// that new track would not be set) they need to be updated.
-		if (signaling.getCurrentCallFlags() === expectedCallFlags) {
+	/** Observe ended tracks, including when no replacement event arrives. */
+	function watchLocalTracks() {
+		const tracks = webrtc.webrtc.localStreams.flatMap((stream) => stream?.getTracks() ?? [])
+		for (const track of observedTracks) {
+			if (!tracks.includes(track)) {
+				track.removeEventListener('ended', onTrackEnded)
+				observedTracks.delete(track)
+			}
+		}
+		for (const track of tracks) {
+			if (!observedTracks.has(track)) {
+				observedTracks.add(track)
+				track.addEventListener('ended', onTrackEnded)
+			}
+		}
+	}
+
+	/** Reconcile the flags when a watched track ends. */
+	function onTrackEnded() {
+		flagsFailures = 0
+		reconcileCallFlags()
+	}
+
+	/** Cancel pending retries and detach track listeners. */
+	function stopFlagsReconciliation() {
+		flagsGeneration++
+		flagsActive = false
+		flagsUpdatePending = false
+		clearTimeout(flagsRetryTimer)
+		for (const track of observedTracks) {
+			track.removeEventListener('ended', onTrackEnded)
+		}
+		observedTracks.clear()
+	}
+	stopCallFlagsReconciliation = stopFlagsReconciliation
+
+	/** Serialize updates and reconcile again after each response. */
+	function reconcileCallFlags() {
+		if (!flagsActive || !signaling.currentCallToken || flagsUpdatePending) {
 			return
 		}
-
-		// The other participants may not establish a connection if the original
-		// flags were just IN_CALL, so a forced reconnection needs to be
-		// triggered in that case.
-		if (signaling.getCurrentCallFlags() === PARTICIPANT.CALL_FLAG.IN_CALL) {
-			forceReconnect(signaling, expectedCallFlags)
-
+		watchLocalTracks()
+		const flags = getCallFlagsFromLocalMedia()
+		if (!flagsUncertain && signaling.getCurrentCallFlags() === flags) {
 			return
 		}
+		const generation = flagsGeneration
+		flagsUpdatePending = true
+		signaling.updateCurrentCallFlags(flags).then(() => {
+			if (generation === flagsGeneration) {
+				flagsUncertain = false
+				flagsFailures = 0
+			}
+		}).catch((error) => {
+			if (generation === flagsGeneration) {
+				flagsUncertain = true
+				flagsFailures++
+			}
+			console.warn('Failed to update call media flags', error)
+		}).finally(() => {
+			if (generation !== flagsGeneration) {
+				return
+			}
+			flagsUpdatePending = false
+			// Re-read the tracks after the response, including after an error.
+			clearTimeout(flagsRetryTimer)
+			if (!flagsUncertain || flagsFailures < 3) {
+				flagsRetryTimer = setTimeout(reconcileCallFlags, flagsUncertain ? 5000 : 0)
+			}
+		})
+	}
 
-		signaling.updateCurrentCallFlags(expectedCallFlags)
+	signaling.on('joinCall', function() {
+		stopFlagsReconciliation()
+		flagsActive = true
+		flagsUncertain = false
+		flagsFailures = 0
+		const flags = getCallFlagsFromLocalMedia()
+		if (signaling.getCurrentCallFlags() === PARTICIPANT.CALL_FLAG.IN_CALL
+			&& flags !== PARTICIPANT.CALL_FLAG.IN_CALL && !hasSenderPeers()) {
+			forceReconnect(signaling, flags)
+			return
+		}
+		reconcileCallFlags()
+	})
+	signaling.on('leaveCall', stopFlagsReconciliation)
+	signaling.on('usersChanged', function() {
+		if (flagsFailures < 3) {
+			reconcileCallFlags()
+		}
 	})
 
 	/**
@@ -1698,30 +1791,20 @@ export function initWebRtc(signaling, _callParticipantCollection, _localCallPart
 		return webrtc.webrtc.getPeers(null, 'video').length > 0 || Object.keys(delayedConnectionToPeer).length > 0
 	}
 
-	webrtc.on('localTrackReplaced', function(newTrack, oldTrack/* , stream */) {
-		const callFlags = getCallFlagsFromLocalMedia()
-
-		// A reconnection is not needed if a device is disabled or if there are
-		// no other participants in the call. Even if there are other
-		// participants a reconnection is not needed if there are already sender
-		// peers (as "negotiationneeded" will be automatically triggered by them
-		// if needed, which will cause the reconnection). Only if there are no
-		// sender peers or there are, but the previous call flags were just "in
-		// call", a reconnection is needed to ensure that the other participants
-		// will try to connect with the local one.
-		if (newTrack && previousUsersInRoom.length > 0 && (!hasSenderPeers() || signaling.getCurrentCallFlags() === PARTICIPANT.CALL_FLAG.IN_CALL)) {
-			forceReconnect(signaling, callFlags)
-
+	webrtc.on('localTrackReplaced', function(newTrack) {
+		flagsFailures = 0
+		if (newTrack && previousUsersInRoom.length > 0
+			&& (!hasSenderPeers() || (!signaling.hasFeature('mcu') && signaling.getCurrentCallFlags() === PARTICIPANT.CALL_FLAG.IN_CALL))) {
+			forceReconnect(signaling, getCallFlagsFromLocalMedia())
 			return
 		}
-
-		if (signaling.getCurrentCallFlags() !== callFlags) {
-			signaling.updateCurrentCallFlags(callFlags)
-		}
+		reconcileCallFlags()
 	})
 
 	webrtc.on('localMediaStarted', function(/* configuration */) {
 		console.info('localMediaStarted')
+		flagsFailures = 0
+		reconcileCallFlags()
 
 		clearLocalStreamRequestedTimeoutAndHideNotification()
 
@@ -1878,6 +1961,8 @@ export function initWebRtc(signaling, _callParticipantCollection, _localCallPart
  * Destroy the WebRTC instance and clean up resources
  */
 export function destroyWebRtc() {
+	stopCallFlagsReconciliation?.()
+	stopCallFlagsReconciliation = null
 	if (webrtc) {
 		webrtc.leaveCall()
 		webrtc.disconnect()
