@@ -35,6 +35,16 @@ describe('Mobile device picker', () => {
 		expect(wrapper.emitted('update:deviceId')).toEqual([['rear']])
 	})
 
+	test.each([['audioinput', 'default'], ['audiooutput', '']])('shows the system route for %s without claiming a particular device', async (kind, deviceId) => {
+		const devices = [{ kind, deviceId, label: 'По умолчанию' }, { kind, deviceId: 'earbuds', label: 'AirPods' }]
+		const wrapper = setup({ kind, devices, deviceId, compact: true })
+		expect(wrapper.get('.k7-compact-picker__value').text()).toBe('Авто')
+		expect(wrapper.get('select').element.selectedOptions[0].text).toBe('По умолчанию')
+		await wrapper.setProps({ deviceId: 'earbuds' })
+		await wrapper.get('select').setValue(deviceId)
+		expect(wrapper.emitted('update:deviceId')).toEqual([[deviceId]])
+	})
+
 	test('compact muted microphone and camera remain selectable and use null for disabled', async () => {
 		const mic = setup({ kind: 'audioinput', devices: [{ kind: 'audioinput', deviceId: 'mic', label: 'Microphone - iPhone' }], deviceId: 'mic', compact: true, muted: true })
 		expect(mic.text()).toContain('Выключен')

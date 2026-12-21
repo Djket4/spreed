@@ -40,7 +40,7 @@ describe('explicit AirPods output pairing', () => {
 	let devices
 
 	beforeEach(async () => {
-		for (const key of ['audioInputId', 'audioInputPreferences', 'audioOutputId', 'audioOutputPreferences']) {
+		for (const key of ['audioInputId', 'audioInputSystemSelected', 'audioInputPreferences', 'audioOutputId', 'audioOutputPreferences']) {
 			BrowserStorage.removeItem(key)
 		}
 		devices = [phone, input, output]
@@ -57,18 +57,18 @@ describe('explicit AirPods output pairing', () => {
 	})
 
 	afterEach(() => {
-		for (const key of ['audioInputId', 'audioInputPreferences', 'audioOutputId', 'audioOutputPreferences']) {
+		for (const key of ['audioInputId', 'audioInputSystemSelected', 'audioInputPreferences', 'audioOutputId', 'audioOutputPreferences']) {
 			BrowserStorage.removeItem(key)
 		}
 		vi.unstubAllGlobals()
 	})
 
 	test('uses the uniquely paired microphone after explicit output choice with normal saved preferences', async () => {
-		expect(manager.get('audioInputId')).toBe('phone')
+		expect(manager.get('audioInputId')).toBe('default')
 		expect(BrowserStorage.getItem('audioInputId')).toBeNull()
 		expect(JSON.parse(BrowserStorage.getItem('audioInputPreferences')).length).toBeGreaterThan(0)
 		await manager._updateDevices()
-		expect(manager.get('audioInputId')).toBe('phone')
+		expect(manager.get('audioInputId')).toBe('default')
 		const listener = vi.fn()
 		manager.on('change:audioInputId', listener)
 		manager.set('audioOutputId', output.deviceId)
@@ -99,7 +99,89 @@ describe('explicit AirPods output pairing', () => {
 			manager.attributes.devices.find((device) => device.deviceId === output.deviceId).label = condition === 'carplay' ? 'AirPods CarPlay' : 'iPhone speaker'
 		}
 		manager.set('audioOutputId', output.deviceId)
-		expect(manager.get('audioInputId')).toBe('phone')
+		expect(manager.get('audioInputId')).toBe(condition === 'manual input' ? 'phone' : 'default')
+	})
+
+	test('returns to automatic input when the paired output disappears', async () => {
+		manager.set('audioOutputId', output.deviceId)
+		expect(manager.get('audioInputId')).toBe('air-mic')
+		devices = [phone]
+		await manager._updateDevices()
+		expect(manager.get('audioInputId')).toBe('default')
+	})
+
+	test('restores a saved paired output on a new manager without marking its input manual', async () => {
+		BrowserStorage.setItem('audioOutputId', output.deviceId)
+		const next = new MediaDevicesManager()
+		next.isAudioOutputSelectSupported = true
+		await next._updateDevices()
+		expect(next.get('audioInputId')).toBe('air-mic')
+		expect(BrowserStorage.getItem('audioInputId')).toBeNull()
+	})
+
+	test('returning to default clears a manual selection and remains default', async () => {
+		manager.set('audioOutputId', output.deviceId)
+		manager.set('audioInputId', 'phone')
+		manager.set('audioInputId', 'default')
+		await manager._updateDevices()
+		expect(manager.get('audioInputId')).toBe('default')
+		expect(BrowserStorage.getItem('audioInputId')).toBeNull()
+		const next = new MediaDevicesManager()
+		next.isAudioOutputSelectSupported = true
+		await next._updateDevices()
+		expect(next.get('audioInputId')).toBe('default')
+		next.set('audioOutputId', output.deviceId)
+		await next._updateDevices()
+		expect(next.get('audioInputId')).toBe('default')
+	})
+
+	test('restores a manual microphone over a saved paired output', async () => {
+		BrowserStorage.setItem('audioOutputId', output.deviceId)
+		BrowserStorage.setItem('audioInputId', phone.deviceId)
+		const next = new MediaDevicesManager()
+		next.isAudioOutputSelectSupported = true
+		await next._updateDevices()
+		expect(next.get('audioInputId')).toBe('phone')
+	})
+
+	test('does not pair or enable a manually muted microphone', async () => {
+		track.enabled = false
+		manager.set('audioOutputId', output.deviceId)
+		await manager._updateDevices()
+		expect(manager.get('audioInputId')).toBe('default')
+		expect(track.enabled).toBe(false)
+	})
+})
+
+describe('iOS default microphone', () => {
+	afterEach(() => {
+		for (const key of ['audioInputId', 'audioInputSystemSelected', 'audioInputPreferences', 'audioOutputId']) {
+			BrowserStorage.removeItem(key)
+		}
+		vi.unstubAllGlobals()
+	})
+
+	test('uses a single default entry and requests the system input without persisting the result', async () => {
+		BrowserStorage.setItem('audioInputPreferences', JSON.stringify([{ kind: 'audioinput', deviceId: 'old', label: 'Old' }]))
+		const microphone = { kind: 'audio', id: 'mic', addEventListener: vi.fn(), getSettings: () => ({ deviceId: 'phone' }) }
+		const stream = { getTracks: () => [microphone], getAudioTracks: () => [microphone], getVideoTracks: () => [] }
+		const getUserMedia = vi.fn().mockResolvedValue(stream)
+		const enumerateDevices = vi.fn().mockResolvedValue([{ kind: 'audioinput', deviceId: 'phone', label: 'iPhone' }, { kind: 'audioinput', deviceId: 'default', label: 'System' }])
+		vi.stubGlobal('navigator', { mediaDevices: { getUserMedia, enumerateDevices } })
+		const manager = new MediaDevicesManager()
+		await manager._updateDevices()
+		expect(manager.get('devices').filter((device) => device.kind === 'audioinput').map((device) => device.deviceId)).toEqual(['default', 'phone'])
+		await manager.getUserMedia({ audio: true }, 'callstart')
+		expect(getUserMedia.mock.calls[0][0].audio).not.toHaveProperty('deviceId')
+		expect(manager.get('audioInputId')).toBe('default')
+		expect(BrowserStorage.getItem('audioInputId')).toBeNull()
+	})
+
+	test('does not create a default input without any input device', async () => {
+		vi.stubGlobal('navigator', { mediaDevices: { enumerateDevices: vi.fn().mockResolvedValue([]) } })
+		const manager = new MediaDevicesManager()
+		await manager._updateDevices()
+		expect(manager.get('devices').filter((device) => device.kind === 'audioinput')).toEqual([])
 	})
 })
 
