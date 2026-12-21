@@ -56,7 +56,8 @@ const compactDeviceLabel = computed(() => {
 	}
 	const label = (deviceSelectedOption.value?.label || '').replace(/^по умолчанию\s*[–—-]\s*/i, '')
 	if (/^(по умолчанию|default)$/i.test(label)) {
-		return props.kind === 'audiooutput' ? 'Динамик' : 'Авто'
+		// The system output may be a headset, even if Safari supplies no route name.
+		return 'Авто'
 	}
 	if (props.kind === 'videoinput') {
 		if (/телеобъектив|telephoto/i.test(label)) {

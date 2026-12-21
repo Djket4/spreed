@@ -119,6 +119,8 @@ export default function MediaDevicesManager() {
 	// This key was written on explicit selection. The ranked list also includes automatically discovered devices.
 	const storedAudioOutputId = BrowserStorage.getItem('audioOutputId')
 	this._preferredAudioOutputId = storedAudioOutputId === 'default' || storedAudioOutputId === LOCAL_STORAGE_NULL_DEVICE_ID ? '' : storedAudioOutputId ?? ''
+	this._pairedAudioInputId = null
+	this._suppressPairedAudioInput = BrowserStorage.getItem('audioInputSystemSelected') === 'true'
 
 	const videoInputPreferences = BrowserStorage.getItem('videoInputPreferences')
 	this._preferenceVideoInputList = videoInputPreferences !== null ? JSON.parse(videoInputPreferences) : []
@@ -201,8 +203,26 @@ MediaDevicesManager.prototype = {
 	},
 
 	set(key, value) {
+		if (isIOS && key === 'audioInputId') {
+			this._pairedAudioInputId = null
+			this._suppressPairedAudioInput = value === 'default'
+			if (this._suppressPairedAudioInput) {
+				BrowserStorage.setItem('audioInputSystemSelected', 'true')
+			} else {
+				BrowserStorage.removeItem('audioInputSystemSelected')
+			}
+		}
 		if (key === 'audioOutputId') {
 			value = value === 'default' ? '' : value ?? ''
+			if (isIOS && this._pairedAudioInputId && value !== this._preferredAudioOutputId) {
+				this._pairedAudioInputId = null
+				this.attributes.audioInputId = 'default'
+				this._trigger('change:audioInputId', ['default'])
+			}
+			if (isIOS && value !== this._preferredAudioOutputId) {
+				this._suppressPairedAudioInput = false
+				BrowserStorage.removeItem('audioInputSystemSelected')
+			}
 			this._preferredAudioOutputId = value
 		}
 		this.attributes[key] = value
@@ -212,18 +232,22 @@ MediaDevicesManager.prototype = {
 		this._storeDeviceId(key, value)
 		if (key === 'audioOutputId' && value) {
 			this._selectPairedAirPodsInput(value)
+		} else if (isIOS && key === 'audioOutputId' && this._pairedAudioInputId) {
+			this._pairedAudioInputId = null
+			this.attributes.audioInputId = 'default'
+			this._trigger('change:audioInputId', ['default'])
 		}
 
 		console.debug('Storing device selection in the browser storage: ', key, value)
 	},
 
-	_selectPairedAirPodsInput(outputId) {
-		if (!isIOS || !this.isAudioOutputSelectSupported || BrowserStorage.getItem('audioInputId')
+	_selectPairedAirPodsInput(outputId, allowNoTracks = false, emit = true) {
+		if (!isIOS || this._suppressPairedAudioInput || !this.isAudioOutputSelectSupported || BrowserStorage.getItem('audioInputId')
 			|| this.attributes.audioInputId === null || this.attributes.audioInputId === undefined) {
 			return
 		}
 		const audioTracks = this._tracks.filter((track) => track.kind === 'audio' && track.readyState === 'live')
-		if (!audioTracks.length || audioTracks.some((track) => !track.enabled)) {
+		if ((!audioTracks.length && !allowNoTracks) || audioTracks.some((track) => !track.enabled)) {
 			return
 		}
 		const output = this.attributes.devices.find((device) => device.kind === 'audiooutput' && device.deviceId === outputId)
@@ -236,7 +260,10 @@ MediaDevicesManager.prototype = {
 			return
 		}
 		this.attributes.audioInputId = inputs[0].deviceId
-		this._trigger('change:audioInputId', [inputs[0].deviceId])
+		this._pairedAudioInputId = inputs[0].deviceId
+		if (emit) {
+			this._trigger('change:audioInputId', [inputs[0].deviceId])
+		}
 	},
 
 	_storeDeviceId(key, value) {
@@ -248,7 +275,9 @@ MediaDevicesManager.prototype = {
 			value = LOCAL_STORAGE_NULL_DEVICE_ID
 		}
 
-		if (value) {
+		if (isIOS && key === 'audioInputId' && value === 'default') {
+			BrowserStorage.removeItem(key)
+		} else if (value) {
 			BrowserStorage.setItem(key, value)
 		} else {
 			BrowserStorage.removeItem(key)
@@ -296,6 +325,9 @@ MediaDevicesManager.prototype = {
 
 	_updateDevices(constraints) {
 		this._pendingEnumerateDevicesPromise = navigator.mediaDevices.enumerateDevices().then((devices) => {
+			if (isIOS && devices.some((device) => device.kind === 'audioinput')) {
+				devices = [{ kind: 'audioinput', deviceId: 'default', groupId: '', label: t('spreed', 'Default') }, ...devices.filter((device) => device.kind !== 'audioinput' || device.deviceId !== 'default')]
+			}
 			const previousAudioInputId = this.attributes.audioInputId
 			const previousAudioOutputId = this.attributes.audioOutputId
 			const previousVideoInputId = this.attributes.videoInputId
@@ -327,13 +359,30 @@ MediaDevicesManager.prototype = {
 			// one device of that kind is available) with an empty deviceId is
 			// returned, which will not be registered in the preference list.
 			let deviceIdChanged = false
-			if (this.attributes.audioInputId === undefined || this.attributes.audioInputId === previousFirstAvailableAudioInputId) {
+			if (isIOS) {
+				const manualInput = BrowserStorage.getItem('audioInputId')
+				if (this.attributes.audioInputId !== null) {
+					const available = (id) => devices.some((device) => device.kind === 'audioinput' && device.deviceId === id)
+					this.attributes.audioInputId = (manualInput && available(manualInput) && manualInput)
+						|| (this._pairedAudioInputId && available(this._pairedAudioInputId) && this._pairedAudioInputId)
+						|| (available('default') ? 'default' : undefined)
+				}
+			} else if (this.attributes.audioInputId === undefined || this.attributes.audioInputId === previousFirstAvailableAudioInputId) {
 				this.attributes.audioInputId = getFirstAvailableMediaDevice(devices, this._preferenceAudioInputList) || devices.find((device) => device.kind === 'audioinput')?.deviceId
 				deviceIdChanged = true
 			}
 			// Only a manual selection overrides the system audio route.
 			const preferredOutput = devices.find((device) => device.kind === 'audiooutput' && device.deviceId === this._preferredAudioOutputId)
 			this.attributes.audioOutputId = preferredOutput?.deviceId ?? ''
+			if (isIOS && this._pairedAudioInputId && (!preferredOutput || !devices.some((device) => device.kind === 'audioinput' && device.deviceId === this._pairedAudioInputId))) {
+				this._pairedAudioInputId = null
+				if (!BrowserStorage.getItem('audioInputId')) {
+					this.attributes.audioInputId = devices.some((device) => device.kind === 'audioinput') ? 'default' : undefined
+				}
+			}
+			if (isIOS && preferredOutput && this.attributes.audioInputId === 'default') {
+				this._selectPairedAirPodsInput(preferredOutput.deviceId, true, false)
+			}
 			deviceIdChanged ||= previousAudioOutputId !== this.attributes.audioOutputId
 			if (this.attributes.videoInputId === undefined || this.attributes.videoInputId === previousFirstAvailableVideoInputId) {
 				this.attributes.videoInputId = getFirstAvailableMediaDevice(devices, this._preferenceVideoInputList) || devices.find((device) => device.kind === 'videoinput')?.deviceId
@@ -573,7 +622,7 @@ MediaDevicesManager.prototype = {
 				if (constraints.audio === true) {
 					constraints.audio = {}
 				}
-				if (this.attributes.audioInputId) {
+				if (this.attributes.audioInputId && !(isIOS && this.attributes.audioInputId === 'default')) {
 					constraints.audio.deviceId = { exact: this.attributes.audioInputId }
 				}
 				if (!isSafari) {
@@ -744,7 +793,7 @@ MediaDevicesManager.prototype = {
 	},
 
 	_updateSelectedDevicesFromGetUserMediaResult(stream) {
-		if (this.attributes.audioInputId) {
+		if (this.attributes.audioInputId && !isIOS) {
 			const audioTracks = stream.getAudioTracks()
 			const audioTrackSettings = audioTracks.length > 0 ? audioTracks[0].getSettings() : null
 			if (audioTrackSettings && audioTrackSettings.deviceId && this.attributes.audioInputId !== audioTrackSettings.deviceId) {
