@@ -250,6 +250,7 @@ function requestMissingMcuOffer(signaling, user, sessionId) {
 	if (!userHasStreams(user) || webrtc.webrtc.getPeers(sessionId, 'video').length || delayedConnectionToPeer[sessionId]) {
 		return
 	}
+	k4log('media.subscription.requested', { id: sessionId })
 	signaling.requestOffer(user, 'video')
 	delayedConnectionToPeer[sessionId] = setInterval(function() {
 		console.debug('No offer received for peer, request offer again', sessionId)
@@ -1548,7 +1549,13 @@ export function initWebRtc(signaling, _callParticipantCollection, _localCallPart
 		}, 1000)
 	}
 
+	const loggedAudioPeers = new WeakSet()
 	webrtc.on('peerStreamAdded', function(peer) {
+		if (localUserInCall && peer.type !== 'screen' && peer.stream?.getAudioTracks().length && !loggedAudioPeers.has(peer)) {
+			loggedAudioPeers.add(peer)
+			k4log('audio.track.received', { id: peer.id })
+		}
+
 		// With the MCU, a newly subscribed stream might not get the
 		// "audioOn"/"videoOn" messages as they are only sent when
 		// a user starts publishing. Instead wait for initial data
@@ -1732,11 +1739,13 @@ export function initWebRtc(signaling, _callParticipantCollection, _localCallPart
 		flagsUpdatePending = true
 		signaling.updateCurrentCallFlags(flags).then(() => {
 			if (generation === flagsGeneration) {
+				k4log('audio.flags.updated', { flags })
 				flagsUncertain = false
 				flagsFailures = 0
 			}
 		}).catch((error) => {
 			if (generation === flagsGeneration) {
+				k4log('audio.flags.failed', { flags })
 				flagsUncertain = true
 				flagsFailures++
 			}
@@ -1767,6 +1776,7 @@ export function initWebRtc(signaling, _callParticipantCollection, _localCallPart
 		}
 		reconcileCallFlags()
 	})
+	signaling.on('beforeLeaveCall', stopFlagsReconciliation)
 	signaling.on('leaveCall', stopFlagsReconciliation)
 	signaling.on('usersChanged', function() {
 		if (flagsFailures < 3) {
