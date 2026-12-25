@@ -154,12 +154,202 @@ test('при нулевой входной частоте не повышает 
 	expect(calllog.mock.calls.some(([event]) => event === 'framing_recover')).toBe(false)
 })
 
+describe('FaceFrame: единственная проба после lowFps', () => {
+	function startWithLoad() {
+		let drawFps = 10
+		setRates(30, 10)
+		vproto.requestVideoFrameCallback = (cb) => setTimeout(() => cb(performance.now(), {}), 1000 / drawFps)
+		start()
+		const detector = { detectForVideo: vi.fn(() => ({ detections: [] })) }
+		ff._digital.detector = detector
+		return {
+			detector,
+			rate: (fps) => {
+				drawFps = fps
+			},
+		}
+	}
+
+	test('после устойчивого FPS один раз возвращает слежение на 360, затем на 720; повторный сбой остаётся frozen', async () => {
+		const { detector, rate } = startWithLoad()
+		await vi.advanceTimersByTimeAsync(9000)
+		const d = ff._digital
+		expect(ff.path).toBe('frozen')
+		expect(ff._frozen).toBe('lowFps')
+		const calls = detector.detectForVideo.mock.calls.length
+		rate(30)
+		await vi.advanceTimersByTimeAsync(12000)
+		expect(ff.path).toBe('frozen')
+		await vi.advanceTimersByTimeAsync(5000)
+		expect(ff.path).toBe('digital')
+		expect(d.eased).toBe(true)
+		expect(d.canvas.width).toBe(360)
+		expect(detector.detectForVideo.mock.calls.length).toBeGreaterThan(calls)
+		expect(calllog).toHaveBeenCalledWith('framing_retry', expect.objectContaining({ inst: 'call', infps: expect.any(Number), drawfps: expect.any(Number) }))
+		const fields = calllog.mock.calls.find(([event]) => event === 'framing_retry')[1]
+		expect(Object.keys(fields)).toEqual(['inst', 'infps', 'drawfps'])
+		expect(Object.keys(fields).every((key) => /^[a-z]{1,12}$/.test(key))).toBe(true)
+		await vi.advanceTimersByTimeAsync(17000)
+		expect(d.eased).toBe(false)
+		expect(d.canvas.width).toBe(720)
+		rate(10)
+		await vi.advanceTimersByTimeAsync(10000)
+		expect(ff.path).toBe('frozen')
+		rate(30)
+		await vi.advanceTimersByTimeAsync(70000)
+		expect(ff.path).toBe('frozen')
+		expect(calllog.mock.calls.filter(([event]) => event === 'framing_retry')).toHaveLength(1)
+	})
+
+	test('без новых измеренных кадров после пробы полное разрешение не включается', async () => {
+		const { rate } = startWithLoad()
+		await vi.advanceTimersByTimeAsync(9000)
+		rate(30)
+		await vi.advanceTimersByTimeAsync(17000)
+		const d = ff._digital
+		expect(ff.path).toBe('digital')
+		expect(d.eased).toBe(true)
+		d.input.getSettings = () => ({ frameRate: 30 })
+		const count = Math.floor(performance.now() * 30 / 1000)
+		vproto.getVideoPlaybackQuality = function() {
+			return { totalVideoFrames: this === d.probe ? Math.floor(performance.now() * 30 / 1000) : count }
+		}
+		await vi.advanceTimersByTimeAsync(40000)
+		expect(d.eased).toBe(true)
+		expect(calllog.mock.calls.filter(([event]) => event === 'framing_recover')).toHaveLength(0)
+	})
+
+	test('после единственного повышения краткая новая перегрузка не запускает циклы повышения', async () => {
+		const { rate } = startWithLoad()
+		await vi.advanceTimersByTimeAsync(9000)
+		rate(30)
+		await vi.advanceTimersByTimeAsync(35000)
+		expect(ff._digital.eased).toBe(false)
+		rate(10)
+		await vi.advanceTimersByTimeAsync(4000)
+		expect(ff._digital.eased).toBe(true)
+		rate(30)
+		await vi.advanceTimersByTimeAsync(70000)
+		expect(ff.path).toBe('digital')
+		expect(ff._digital.eased).toBe(true)
+		expect(calllog.mock.calls.filter(([event]) => event === 'framing_recover')).toHaveLength(1)
+	})
+
+	test('при сбросе счётчика новое окно стабильности начинается заново', async () => {
+		const { rate } = startWithLoad()
+		await vi.advanceTimersByTimeAsync(9000)
+		const d = ff._digital
+		rate(30)
+		await vi.advanceTimersByTimeAsync(12000)
+		const resetAt = performance.now()
+		vproto.getVideoPlaybackQuality = function() {
+			return { totalVideoFrames: this === d.probe ? Math.floor(performance.now() * 30 / 1000) : Math.floor((performance.now() - resetAt) * 30 / 1000) }
+		}
+		await vi.advanceTimersByTimeAsync(9000)
+		expect(ff.path).toBe('frozen')
+		await vi.advanceTimersByTimeAsync(10000)
+		expect(ff.path).toBe('digital')
+		expect(calllog.mock.calls.filter(([event]) => event === 'framing_retry')).toHaveLength(1)
+	})
+
+	test('повторная деградация во время облегчённой пробы не запускает вторую попытку', async () => {
+		const { rate } = startWithLoad()
+		await vi.advanceTimersByTimeAsync(9000)
+		rate(30)
+		await vi.advanceTimersByTimeAsync(17000)
+		expect(ff.path).toBe('digital')
+		expect(ff._digital.eased).toBe(true)
+		rate(10)
+		await vi.advanceTimersByTimeAsync(8000)
+		expect(ff.path).toBe('frozen')
+		rate(30)
+		await vi.advanceTimersByTimeAsync(40000)
+		expect(ff.path).toBe('frozen')
+		expect(calllog.mock.calls.filter(([event]) => event === 'framing_retry')).toHaveLength(1)
+	})
+
+	test('детекторная ошибка и пользовательский off не запускают пробу', async () => {
+		startWithLoad()
+		ff._fallback(ff._digital, 'detector', 'ошибка детектора')
+		await vi.advanceTimersByTimeAsync(40000)
+		expect(ff.path).toBe('frozen')
+		expect(ff._frozen).toBe('detector')
+		setFaceFrameLevel('off', { persist: false })
+		await vi.advanceTimersByTimeAsync(20000)
+		expect(ff.path).toBe('off')
+		expect(calllog.mock.calls.filter(([event]) => event === 'framing_retry')).toHaveLength(0)
+	})
+
+	test('ошибка детектора после остановки lowFps блокирует пробу', async () => {
+		const { rate } = startWithLoad()
+		await vi.advanceTimersByTimeAsync(9000)
+		rate(30)
+		await vi.advanceTimersByTimeAsync(5000)
+		ff._fallback(ff._digital, 'detector', 'поздняя ошибка детектора')
+		await vi.advanceTimersByTimeAsync(30000)
+		expect(ff.path).toBe('frozen')
+		expect(ff._frozen).toBe('detector')
+		expect(calllog.mock.calls.filter(([event]) => event === 'framing_retry')).toHaveLength(0)
+	})
+
+	test('пользовательский off отменяет ожидающую пробу после lowFps', async () => {
+		const { rate } = startWithLoad()
+		await vi.advanceTimersByTimeAsync(9000)
+		expect(ff.path).toBe('frozen')
+		rate(30)
+		await vi.advanceTimersByTimeAsync(5000)
+		setFaceFrameLevel('off', { persist: false })
+		await vi.advanceTimersByTimeAsync(30000)
+		expect(ff.path).toBe('off')
+		expect(calllog.mock.calls.filter(([event]) => event === 'framing_retry')).toHaveLength(0)
+	})
+
+	test('в фоне не считает стабильность и после возвращения ждёт полное окно', async () => {
+		let hidden = false
+		vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden)
+		const { rate } = startWithLoad()
+		await vi.advanceTimersByTimeAsync(9000)
+		rate(30)
+		await vi.advanceTimersByTimeAsync(10000)
+		hidden = true
+		document.dispatchEvent(new Event('visibilitychange'))
+		await vi.advanceTimersByTimeAsync(20000)
+		expect(ff.path).toBe('frozen')
+		hidden = false
+		document.dispatchEvent(new Event('visibilitychange'))
+		await vi.advanceTimersByTimeAsync(10000)
+		expect(ff.path).toBe('frozen')
+		await vi.advanceTimersByTimeAsync(8000)
+		expect(ff.path).toBe('digital')
+	})
+
+	test('заявленный FPS без роста входного счётчика не разрешает пробу', async () => {
+		const { rate } = startWithLoad()
+		await vi.advanceTimersByTimeAsync(9000)
+		const d = ff._digital
+		d.input.getSettings = () => ({ frameRate: 30 })
+		const count = Math.floor(performance.now() * 30 / 1000)
+		vproto.getVideoPlaybackQuality = function() {
+			return { totalVideoFrames: this === d.probe ? Math.floor(performance.now() * 30 / 1000) : count }
+		}
+		rate(30)
+		await vi.advanceTimersByTimeAsync(40000)
+		expect(ff.path).toBe('frozen')
+		expect(calllog.mock.calls.filter(([event]) => event === 'framing_retry')).toHaveLength(0)
+	})
+})
+
 describe('FaceFrame: processor при нехватке FPS', () => {
 	test('новые кадры сохраняют обрезку, слежение и выход; stop отменяет reader', async () => {
 		setRates(30, 10)
 		let controller
 		const cancel = vi.fn()
-		const stream = new ReadableStream({ start(c) { controller = c }, cancel })
+		const stream = new ReadableStream({
+			start(c) {
+				controller = c
+			},
+			cancel,
+		})
 		vi.stubGlobal('MediaStreamTrackProcessor', class { readable = stream })
 		start()
 		await vi.advanceTimersByTimeAsync(8000)
@@ -191,14 +381,18 @@ describe('FaceFrame: processor при нехватке FPS', () => {
 		let outputMoves = true
 		let outputFrames = 0
 		vproto.getVideoPlaybackQuality = function() {
-			if (this === ff?._digital?.probe) return { totalVideoFrames: outputFrames }
+			if (this === ff?._digital?.probe) {
+				return { totalVideoFrames: outputFrames }
+			}
 			return { totalVideoFrames: Math.floor(performance.now() * 30 / 1000) }
 		}
 		vproto.requestVideoFrameCallback = function(cb) {
 			const probe = this === ff?._digital?.probe
 			return setTimeout(() => {
 				if (!probe || outputMoves) {
-					if (probe) outputFrames++
+					if (probe) {
+						outputFrames++
+					}
 					cb(performance.now(), {})
 				}
 			}, 100)
@@ -250,7 +444,11 @@ describe('FaceFrame: processor при нехватке FPS', () => {
 		const streams = []
 		vi.stubGlobal('MediaStreamTrackProcessor', class {
 			constructor() {
-				this.readable = new ReadableStream({ start(c) { streams.push({ c }) } })
+				this.readable = new ReadableStream({
+					start(c) {
+						streams.push({ c })
+					},
+				})
 			}
 		})
 		start()
@@ -275,13 +473,21 @@ describe('FaceFrame: processor при нехватке FPS', () => {
 	test.each(['done', 'error', 'stalled'])('reader %s восстанавливает защиту lowFps', async (mode) => {
 		setRates(30, 10)
 		let controller
-		const stream = new ReadableStream({ start(c) { controller = c } })
+		const stream = new ReadableStream({
+			start(c) {
+				controller = c
+			},
+		})
 		vi.stubGlobal('MediaStreamTrackProcessor', class { readable = stream })
 		start()
 		await vi.advanceTimersByTimeAsync(8000)
 		expect(ff._digital.processorActive).toBe(true)
-		if (mode === 'done') controller.close()
-		if (mode === 'error') controller.error(new Error('reader failed'))
+		if (mode === 'done') {
+			controller.close()
+		}
+		if (mode === 'error') {
+			controller.error(new Error('reader failed'))
+		}
 		await vi.advanceTimersByTimeAsync(8000)
 		expect(ff.path).toBe('frozen')
 		expect(ff._digital.processorActive).toBe(false)

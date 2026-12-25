@@ -42,6 +42,7 @@ const DETECT_FULL_PX = 320
 // при нехватке мощности ступенью ниже — вдвое
 const OUT_MAX_PX = 720
 const RECOVER_MS = 15000 // устойчивый запас перед повторной попыткой полного разрешения
+const FROZEN_RETRY_MS = 15000 // устойчивые измеренные кадры перед единственной пробой слежения
 const RETRY_MS = 60000 // пауза между попытками при повторной перегрузке
 const EASE_JUDGE_MS = 3000 // после ступени остановка не раньше и только по fps, посчитанному целиком после неё
 const PROBE_POLL_MS = 1000 // после публикации живость выхода — один rVFC пробы в секунду
@@ -800,6 +801,9 @@ export default class FaceFrame extends TrackSinkSource {
 			const cfg = d.input.getSettings?.().frameRate
 			const src = d.badSig ? (cfg > 0 ? 'settings' : 'none') : d.inSeen ? 'quality' : d.rvOk && d.inRv > 0 ? 'rvfc' : cfg > 0 ? 'settings' : 'none'
 			const cnt = src === 'quality' ? inNow : src === 'rvfc' ? d.inRv : null
+			// Окно 1 с при опросе раз в 500 мс иногда занимает три такта плюс задержка таймера.
+			d.fpsMeasured = ['quality', 'rvfc'].includes(src) && src === d.inSrc
+				&& Number.isFinite(cnt) && cnt >= d.inTotal && now - d.fpsT <= 1750
 			if (cnt !== null) {
 				d.inFps = src === d.inSrc ? (cnt - d.inTotal) * 1000 / (now - d.fpsT) : d.inFps
 				// прирост presentedFrames сверху не ограничен (Safari может отдавать больше частоты камеры) — потолок: заявленная частота
@@ -891,6 +895,8 @@ export default class FaceFrame extends TrackSinkSource {
 		// вкладка в фоне: rAF/rVFC стоят, fps 0 — это не поломка, страховку не судим
 		if (document.hidden) {
 			d.recoveryHealthySince = 0
+			d.frozenHealthySince = 0
+			d.recoverSince = 0
 			d.lowSince = 0
 			d.startedAt = now
 			d.outAt = now
@@ -927,6 +933,31 @@ export default class FaceFrame extends TrackSinkSource {
 		} else if (now - d.outAt > 1500) {
 			d.recoveryHealthySince = 0
 		}
+		// Единственный пробный возврат после остановки по мощности. Нужны реальные
+		// свежие счётчики входа и отрисовки, а не заявленный frameRate дорожки.
+		if (d.frozen && this._frozen === 'lowFps' && !d.lowFpsRetryUsed) {
+			const healthy = d.input.enabled && !d.input.muted && d.input.readyState === 'live' && getFaceFrameLevel() !== 'off'
+				&& d.detector && d.fpsMeasured
+				&& d.fpsFrom >= d.startedAt && d.fpsFrom >= d.frozenAt
+				&& d.inFps > 0 && d.fps > 0 && d.fps >= d.inFps * 0.9
+			if (healthy) {
+				d.frozenHealthySince ||= now
+				if (now - d.frozenHealthySince >= FROZEN_RETRY_MS) {
+					d.lowFpsRetryUsed = true
+					d.frozen = false
+					this._frozen = null
+					d.eased = true
+					d.easeAt = now
+					d.lowSince = 0
+					d.recoverSince = 0
+					d.frozenHealthySince = 0
+					this._setPath('digital', 'lowFps retry')
+					logEv('framing_retry', { inst: this._inst, infps: round1(d.inFps), drawfps: round1(d.fps) })
+				}
+			} else {
+				d.frozenHealthySince = 0
+			}
+		}
 		// ket4tec (NAS_CLOUD#160): сбой — отрисовка заметно отстаёт от входа; вход сам по себе 12 к/с — не сбой
 		// rvfc и settings — не точный счёт (Safari): порог не строже прежнего MIN_FPS. Заявленная частота (settings) — не измерение: слабая камера отдаёт меньше заявленного, порог не выше прежнего MIN_FPS
 		const lowLimit = d.inFps === null ? MIN_FPS : d.inSrc === 'quality' ? d.inFps * LOW_FPS_RATIO : Math.min(MIN_FPS, d.inFps * LOW_FPS_RATIO)
@@ -960,10 +991,14 @@ export default class FaceFrame extends TrackSinkSource {
 			}
 		} else {
 			d.lowSince = 0
-			if (d.eased && !d.frozen && d.inSrc !== 'settings' && d.inFps > 0 && d.fps > 0 && d.fps >= d.inFps * 0.9) {
+			if (d.eased && !d.frozen && !d.lowFpsFullTried && (!d.lowFpsRetryUsed || d.fpsMeasured)
+				&& d.inSrc !== 'settings' && d.inFps > 0 && d.fps > 0 && d.fps >= d.inFps * 0.9) {
 				d.recoverSince ||= now
 				if (now - d.recoverSince >= RECOVER_MS && (!d.lastRecovery || now - d.lastRecovery >= RETRY_MS)) {
 					d.eased = false
+					if (d.lowFpsRetryUsed) {
+						d.lowFpsFullTried = true
+					}
 					d.lastRecovery = now
 					d.recoverSince = 0
 					logEv('framing_recover', { inst: this._inst, drawfps: round1(d.fps), infps: round1(d.inFps) })
@@ -992,8 +1027,16 @@ export default class FaceFrame extends TrackSinkSource {
 		// ket4tec (NAS_CLOUD#271): нет детектора или мощности — остаёмся на канвасе с текущим кадром, без слежения.
 		// При включении поверх работающей камеры сбой детектора возвращает исходный трек.
 		if ((kind === 'detector' && !d.keepLiveInput) || kind === 'lowFps') {
+			// Асинхронный сбой детектора может прийти уже после остановки по FPS.
+			if (d.frozen && kind === 'detector') {
+				this._frozen = 'detector'
+				d.frozenHealthySince = 0
+			}
 			if (!d.frozen) {
 				d.frozen = true
+				d.frozenAt = performance.now()
+				d.frozenHealthySince = 0
+				d.recoverSince = 0
 				d.target = { ...d.win }
 				this._frozen = kind
 				this._setPath('frozen', kind)

@@ -137,8 +137,18 @@ describe('FaceFrame в цепочке превью', () => {
 		const vproto = window.HTMLVideoElement.prototype
 		const vw = Object.getOwnPropertyDescriptor(vproto, 'videoWidth')
 		const rs = Object.getOwnPropertyDescriptor(vproto, 'readyState')
-		Object.defineProperty(vproto, 'videoWidth', { configurable: true, get() { return isProbe(this) && !probeReady ? 0 : 640 } })
-		Object.defineProperty(vproto, 'readyState', { configurable: true, get() { return isProbe(this) && !probeReady ? 0 : 4 } })
+		Object.defineProperty(vproto, 'videoWidth', {
+			configurable: true,
+			get() {
+				return isProbe(this) && !probeReady ? 0 : 640
+			},
+		})
+		Object.defineProperty(vproto, 'readyState', {
+			configurable: true,
+			get() {
+				return isProbe(this) && !probeReady ? 0 : 4
+			},
+		})
 		vi.spyOn(console, 'error').mockImplementation(() => {})
 		showWarning.mockClear()
 		setFaceFrameLevel('auto')
