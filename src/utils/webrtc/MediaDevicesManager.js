@@ -635,8 +635,10 @@ MediaDevicesManager.prototype = {
 						constraints.audio.noiseSuppression = false
 					}
 				}
-				constraints.audio.echoCancellation = BrowserStorage.getItem('echoCancellation') !== 'false'
 			}
+		}
+		if (constraints.audio && typeof constraints.audio === 'object') {
+			constraints.audio.echoCancellation ??= BrowserStorage.getItem('echoCancellation') !== 'false'
 		}
 
 		if (constraints.video && (constraints.video === true || !constraints.video.deviceId)) {

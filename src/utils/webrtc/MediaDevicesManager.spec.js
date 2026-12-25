@@ -13,8 +13,27 @@ vi.mock('../browserCheck.ts', async (importOriginal) => ({ ...await importOrigin
 
 describe('MediaDevicesManager getUserMedia', () => {
 	afterEach(() => {
+		BrowserStorage.removeItem('echoCancellation')
 		vi.clearAllMocks()
 		vi.unstubAllGlobals()
+	})
+
+	test.each([
+		[{ deviceId: { exact: 'mic' } }, null, true],
+		[{ deviceId: { exact: 'mic' }, echoCancellation: false }, null, false],
+		[{ echoCancellation: false }, null, false],
+		[{ deviceId: { exact: 'mic' } }, 'false', false],
+		[true, null, true],
+	])('preserves echo cancellation for %j with saved setting %s', async (audio, saved, expected) => {
+		if (saved !== null) {
+			BrowserStorage.setItem('echoCancellation', saved)
+		}
+		const manager = new MediaDevicesManager()
+		manager.attributes.audioInputId = 'mic'
+		const capture = vi.spyOn(manager, '_getUserMediaWithCameraFallback').mockRejectedValue(new Error('stop after capture'))
+		vi.spyOn(manager, '_updateDevices').mockResolvedValue()
+		await expect(manager._getUserMediaInternal({ audio }, 'callstart')).rejects.toThrow('stop after capture')
+		expect(capture.mock.calls[0][0].audio.echoCancellation).toBe(expected)
 	})
 
 	test.each([true, false])('rejects one denied capture while device enumeration was pending (success: %s)', async (enumerationSucceeds) => {

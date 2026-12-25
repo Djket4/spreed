@@ -31,6 +31,7 @@ export default function CallParticipantsAudioPlayer(callParticipantCollection, m
 	this._callParticipantCollection = callParticipantCollection
 
 	this._mixAudio = mixAudio
+	this._participantStreams = new Map()
 
 	if (this._mixAudio) {
 		this._audioContext = new (window.AudioContext || window.webkitAudioContext)()
@@ -86,26 +87,72 @@ CallParticipantsAudioPlayer.prototype = {
 		callParticipantModel.off('change:screen', this._handleScreenChangedBound)
 		callParticipantModel.off('change:audioAvailable', this._handleAudioAvailableChangedBound)
 
-		this._handleStreamChangedBound(callParticipantModel, null)
-		this._handleScreenChangedBound(callParticipantModel, null)
+		const peerId = callParticipantModel.get('peerId')
+		this._participantStreams.delete(peerId)
+		this._setParticipantAudio(peerId + '-stream', null)
+		this._setParticipantAudio(peerId + '-screen', null)
 	},
 
 	_handleStreamChanged(callParticipantModel, stream) {
-		const id = callParticipantModel.get('peerId') + '-stream'
-		const mute = !callParticipantModel.get('audioAvailable')
-		if (this._mixAudio) {
-			this._setAudioNode(id, stream, mute)
-		} else {
-			this._setAudioElement(id, stream, mute)
+		const peerId = callParticipantModel.get('peerId')
+		const state = this._participantStreams.get(peerId) ?? {}
+		state.stream = stream
+		this._participantStreams.set(peerId, state)
+		const screenAudio = this._screenAudio(state)
+		const screenChanged = this._screenAudioChanged(state, screenAudio)
+		if (screenChanged) {
+			// Disconnect before replacing the primary output to avoid a duplicate.
+			this._setParticipantAudio(peerId + '-screen', null)
+		}
+		this._setParticipantAudio(peerId + '-stream', stream, !callParticipantModel.get('audioAvailable'))
+		if (screenChanged) {
+			this._updateScreenAudio(peerId, state, screenAudio)
 		}
 	},
 
 	_handleScreenChanged(callParticipantModel, screen) {
-		const id = callParticipantModel.get('peerId') + '-screen'
+		const peerId = callParticipantModel.get('peerId')
+		const state = this._participantStreams.get(peerId) ?? {}
+		state.screen = screen
+		this._participantStreams.set(peerId, state)
+		this._updateScreenAudio(peerId, state)
+	},
+
+	_screenAudio({ stream, screen }) {
+		let output = screen
+		let tracks = null
+		if (screen?.getAudioTracks) {
+			const primaryTracks = new Set(stream?.getAudioTracks?.() ?? [])
+			const screenTracks = screen.getAudioTracks()
+			const uniqueTracks = screenTracks.filter((track) => !primaryTracks.has(track))
+			tracks = uniqueTracks
+			if (uniqueTracks.length !== screenTracks.length) {
+				output = uniqueTracks.length ? new MediaStream(uniqueTracks) : null
+			}
+		}
+		return { screen, tracks, output }
+	},
+
+	_screenAudioChanged(state, next) {
+		const previous = state.screenAudio
+		return !previous || previous.screen !== next.screen
+			|| (previous.tracks === null) !== (next.tracks === null)
+			|| (next.tracks !== null && (previous.tracks.length !== next.tracks.length
+				|| next.tracks.some((track, index) => track !== previous.tracks[index])))
+	},
+
+	_updateScreenAudio(peerId, state, next = this._screenAudio(state)) {
+		if (this._screenAudioChanged(state, next)) {
+			this._setParticipantAudio(peerId + '-screen', next.output)
+			state.screenAudio = next
+		}
+	},
+
+	_setParticipantAudio(id, stream, mute = false) {
 		if (this._mixAudio) {
-			this._setAudioNode(id, screen)
+			this._setAudioNode(id, stream, mute)
 		} else {
-			this._setAudioElement(id, screen)
+			this._setAudioElement(id, stream, mute)
 		}
 	},
 

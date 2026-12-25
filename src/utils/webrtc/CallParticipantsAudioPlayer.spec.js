@@ -56,6 +56,99 @@ function MediaStreamMock(id) {
 	this.id = id
 }
 
+describe.each([false, true])('shared audio track, mixAudio=%s', (mixAudio) => {
+	let player
+	let participant
+	let collection
+	let sources
+
+	beforeEach(() => {
+		vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+		sources = []
+		vi.stubGlobal('MediaStream', class {
+			constructor(tracks) { this.tracks = tracks }
+
+			getAudioTracks() { return this.tracks }
+		})
+		vi.stubGlobal('AudioContext', class {
+			createMediaStreamDestination() { return { stream: new MediaStream([]) } }
+			createMediaStreamSource(stream) {
+				const source = {
+					stream,
+					connected: false,
+					connect() { this.connected = true },
+					disconnect() { this.connected = false },
+				}
+				sources.push(source)
+				return source
+			}
+
+			close() {}
+		})
+		collection = new CallParticipantCollectionStub()
+		participant = new CallParticipantModelStub('peer')
+		participant.attributes.audioAvailable = true
+		collection.callParticipantModels.push(participant)
+		player = new CallParticipantsAudioPlayer(collection, mixAudio)
+	})
+
+	afterEach(() => {
+		player.destroy()
+		vi.restoreAllMocks()
+		vi.unstubAllGlobals()
+	})
+
+	function outputs(track) {
+		if (mixAudio) {
+			return sources.filter((source) => source.connected && source.stream.getAudioTracks().includes(track)).length
+		}
+		return [...player._audioElements.values()].filter((element) => !element.muted && element.srcObject?.getAudioTracks().includes(track)).length
+	}
+
+	test('deduplicates, restores the remaining stream and preserves independent screen audio', () => {
+		const shared = {}
+		const independent = {}
+		const primary = new MediaStream([shared])
+		const screen = new MediaStream([shared, independent])
+		participant.set('screen', screen)
+		participant.set('stream', primary)
+		expect(outputs(shared)).toBe(1)
+		expect(outputs(independent)).toBe(1)
+		participant.set('stream', primary)
+		expect(outputs(shared)).toBe(1)
+		participant.set('stream', new MediaStream([independent]))
+		expect(outputs(shared)).toBe(1)
+		expect(outputs(independent)).toBe(1)
+		participant.set('stream', null)
+		expect(outputs(shared)).toBe(1)
+		expect(outputs(independent)).toBe(1)
+		participant.set('stream', primary)
+		participant.set('screen', null)
+		expect(outputs(shared)).toBe(1)
+		expect(outputs(independent)).toBe(0)
+		participant.set('stream', null)
+		expect(outputs(shared)).toBe(0)
+	})
+
+	test('keeps the independent screen renderer when the microphone stream changes', () => {
+		const screen = new MediaStream([{}])
+		participant.set('screen', screen)
+		const renderer = mixAudio ? player._audioNodes.get('peer-screen').audioSource : player._audioElements.get('peer-screen')
+		const disconnect = mixAudio ? vi.spyOn(renderer, 'disconnect') : null
+		participant.set('stream', new MediaStream([{}]))
+		participant.set('stream', new MediaStream([{}]))
+		participant.set('stream', null)
+		if (mixAudio) {
+			expect(player._audioNodes.get('peer-screen').audioSource).toBe(renderer)
+			expect(renderer.connected).toBe(true)
+			expect(disconnect).not.toHaveBeenCalled()
+		} else {
+			expect(player._audioElements.get('peer-screen')).toBe(renderer)
+			expect(renderer.srcObject).toBe(screen)
+		}
+	})
+})
+
 describe('CallParticipantsAudioPlayer', () => {
 	let callParticipantCollection
 	let callParticipantsAudioPlayer
