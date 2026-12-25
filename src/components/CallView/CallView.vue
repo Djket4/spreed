@@ -230,6 +230,7 @@ import { useParticipantActivityStore } from '../../stores/participantActivity.ts
 import { useSettingsStore } from '../../stores/settings.ts'
 import { calllog } from '../../utils/calllog.js'
 import { k4log } from '../../utils/k4log.js'
+import { k4stats } from '../../utils/k4stats.js'
 import { callParticipantCollection, localCallParticipantModel, localMediaModel } from '../../utils/webrtc/index.js'
 import RemoteVideoBlocker from '../../utils/webrtc/RemoteVideoBlocker.js'
 import { placeholderImage, placeholderModel, placeholderName, placeholderSharedData } from './Grid/gridPlaceholders.ts'
@@ -238,7 +239,7 @@ import { animateTilePromotion } from './Grid/tilePromotionTransition.ts'
 import { state as k4, watchCall } from './k4draw/useDrawing.js' // ket4tec: k4draw
 import { watchHeaderLinks, watchMove } from './k4move/useMove.js' // ket4tec (NAS_CLOUD#113)
 import { watchStickers } from './k4stk/useStickers.js' // ket4tec: k4stk
-import { k4net, selfLost } from './shared/k4peer.js' // ket4tec (NAS_CLOUD#195)
+import { k4net, mediaFlow, selfLost } from './shared/k4peer.js' // ket4tec (NAS_CLOUD#195)
 import { setUpSpeakerSimulation, tearDownSpeakerSimulation } from './speakerSimulation.ts'
 import { useActiveSpeakers } from './useActiveSpeakers.ts'
 import { useWakeLock } from './useWakeLock.ts'
@@ -345,6 +346,7 @@ export default {
 			k4net, // ket4tec (NAS_CLOUD#195)
 			k4HasStack: !!document.getElementById('k7-toasts'), // ket4tec (NAS_CLOUD#270 п.1)
 			k4offline: !navigator.onLine,
+			k4clock: Date.now(),
 			k4localWas: false,
 			k4downAt: null,
 			screens: [],
@@ -634,9 +636,15 @@ export default {
 			return a.peerNeeded && a.connectionState !== 'connected' && a.connectionState !== 'completed'
 		},
 
+		k4ControlOnly() {
+			return !this.isSidebar && this.k4net.sigDown && !this.k4offline && !(this.k4localWas && this.k4localNotConn)
+				&& !!this.k4net.downAt && this.k4clock - this.k4net.downAt < 15000
+				&& mediaFlow(k4stats.peers, Math.max(Date.now(), this.k4clock)) === 'flowing'
+		},
+
 		k4SelfLost() {
 			return !this.isSidebar && selfLost({
-				sigDown: this.k4net.sigDown,
+				sigDown: this.k4net.sigDown && !this.k4ControlOnly,
 				offline: this.k4offline,
 				localLost: this.k4localWas && this.k4localNotConn,
 			})
@@ -657,7 +665,6 @@ export default {
 			immediate: true,
 			handler(v) {
 				k4net.selfLost = v
-				// ket4tec (NAS_CLOUD#183): длительность провала в журнал звонка; same=1 — вернулись той же сессией (resume)
 				const peerId = this.localCallParticipantModel.attributes.peerId
 				if (v) {
 					this.k4downAt = { t: Date.now(), peerId }
@@ -787,6 +794,9 @@ export default {
 	},
 
 	mounted() {
+		this.k4clockTimer = setInterval(() => {
+			this.k4clock = Date.now()
+		}, 1000)
 		this.k4WatchDpr() // ket4tec (NAS_CLOUD#375)
 		this.k4WatchStack() // ket4tec (NAS_CLOUD#270 п.1)
 		// ket4tec (NAS_CLOUD#108): поворот в альбом во время показа — полосу сворачиваем (слушатель в одном месте: CSS не знает про состояние стора и оставил бы дыру 150 px)
@@ -834,6 +844,7 @@ export default {
 	},
 
 	beforeUnmount() {
+		clearInterval(this.k4clockTimer)
 		this.k4SpeakerHold.dispose()
 		this.k4TileDebounced.clear?.()
 		this.k4DprMq?.removeEventListener('change', this.k4DprFn)
@@ -1298,6 +1309,7 @@ export default {
 </script>
 
 <style lang="scss" scoped>
+
 @use '../../assets/variables.scss' as *;
 
 .k4-ask-unmute { // ket4tec (NAS_CLOUD#162 п.2): вид кнопок — от плашек облака; тут только раскладка

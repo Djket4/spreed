@@ -382,7 +382,7 @@ async function measure(id, pc, dir, flags, session) {
 	for (const ch of res.changes) {
 		calllog('rtc_warn', { peer, w: ch.w, lvl: ch.lvl, on: ch.on })
 	}
-	k4stats.peers[id] = { kbps: s.kbps, loss: s.loss, rtt: s.rtt, jit: s.jit, fps: s.fps, path: s.path, warn: res.warn }
+	k4stats.peers[id] = { at: Date.now(), ab: s.ab, vb: s.vb, audioAvailable: flags.audioAvailable, videoAvailable: flags.videoAvailable, videoBlocked: flags.videoBlocked, kbps: s.kbps, loss: s.loss, rtt: s.rtt, jit: s.jit, fps: s.fps, path: s.path, warn: res.warn }
 }
 
 /**

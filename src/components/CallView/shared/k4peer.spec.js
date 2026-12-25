@@ -3,7 +3,7 @@
  */
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { ConnectionState } from '../../../utils/webrtc/models/CallParticipantModel.js'
-import { peerLost, phoneStrip, selfLost, useTapReveal } from './k4peer.js'
+import { mediaFlow, peerLost, phoneStrip, selfLost, useTapReveal } from './k4peer.js'
 
 describe('useTapReveal', () => {
 	beforeEach(() => vi.useFakeTimers())
@@ -75,5 +75,21 @@ describe('selfLost: один общий знак, а не по плиткам', 
 	test('один собеседник пропал — это его шум, не мой знак', () => {
 		expect(selfLost({ peers: [true] })).toBe(false)
 		expect(selfLost({})).toBe(false)
+	})
+})
+
+describe('fresh media evidence', () => {
+	const now = 100000
+	const peer = { at: now, audioAvailable: true, videoAvailable: true, ab: 12, vb: 34 }
+	test('requires fresh positive deltas for every enabled stream', () => {
+		expect(mediaFlow({ peer }, now)).toBe('flowing')
+		expect(mediaFlow({ peer: { ...peer, ab: 0 } }, now)).toBe('lost')
+		expect(mediaFlow({ peer: { ...peer, vb: 0 } }, now)).toBe('lost')
+		expect(mediaFlow({ peer: { ...peer, vb: null } }, now)).toBe('unknown')
+		expect(mediaFlow({ peer }, now + 5001)).toBe('unknown')
+		expect(mediaFlow({ peer }, now - 1)).toBe('unknown')
+		expect(mediaFlow({ local: peer }, now)).toBe('unknown')
+		expect(mediaFlow({}, now)).toBe('unknown')
+		expect(mediaFlow({ peer: { ...peer, videoAvailable: false } }, now)).toBe('flowing')
 	})
 })

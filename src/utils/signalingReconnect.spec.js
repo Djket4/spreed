@@ -124,6 +124,19 @@ describe('прогон 15.11 №2, ice 8 с: попытка сокета зав�
 		expect(fake.reconnect).toHaveBeenCalledTimes(1)
 	})
 
+	test('events from replaced sockets cannot reconnect or alter the active socket', () => {
+		const fake = make()
+		Signaling.Standalone.prototype.connect.call(fake)
+		const old = fake.socket
+		fake.socket = { close: vi.fn() }
+		old.onerror({})
+		old.onclose({ code: 1006 })
+		old.onopen({})
+		old.onmessage({ data: '{}' })
+		expect(fake.reconnect).not.toHaveBeenCalled()
+		expect(fake.socket.close).not.toHaveBeenCalled()
+	})
+
 	test('socket that opened in time is left alone', () => {
 		const fake = make()
 		Signaling.Standalone.prototype.connect.call(fake)

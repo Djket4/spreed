@@ -14,7 +14,7 @@ import { t } from '@nextcloud/l10n'
 import {
 	generateOcsUrl,
 } from '@nextcloud/router'
-import { k4net } from '../components/CallView/shared/k4peer.js' // ket4tec (NAS_CLOUD#195 п.7)
+import { k4net, mediaFlow } from '../components/CallView/shared/k4peer.js' // ket4tec (NAS_CLOUD#195 п.7)
 import { PARTICIPANT, SIGNALING } from '../constants.ts'
 import { hasTalkFeature } from '../services/CapabilitiesManager.ts'
 import { EventBus } from '../services/EventBus.ts'
@@ -28,6 +28,7 @@ import CancelableRequest from './CancelableRequest.ts'
 import Encryption from './e2ee/encryption.js'
 import { convertToUnix } from './formattedTime.ts'
 import { k4log } from './k4log.js'
+import { k4stats } from './k4stats.js'
 import { messagePleaseTryToReload } from './talkDesktopUtils.ts'
 
 const actorStore = useActorStore(pinia)
@@ -86,6 +87,7 @@ function Base(settings) {
 	this.sessionId = ''
 	this.currentRoomToken = null
 	this.currentCallToken = null
+	clearTimeout(this._k4KeepaliveTimer)
 	this.currentCallFlags = null
 	this.callFlagsGeneration = 0
 	this.currentCallSilent = null
@@ -338,6 +340,10 @@ Signaling.Base.prototype.joinCall = async function(token, flags, silent, recordi
 			throw pendingJoin.cancellation
 		}
 		this.currentCallToken = token
+		if (this.socket && this._k4ScheduleKeepalive) {
+			clearTimeout(this._k4KeepaliveTimer)
+			this._k4ScheduleKeepalive(this.socket)
+		}
 		this.callFlagsGeneration++
 		this.currentCallFlags = flags
 		this.currentCallSilent = silent
@@ -814,6 +820,10 @@ Signaling.Standalone.prototype.reconnect = function() {
 	console.info('Reconnect in', interval)
 	k4log('sig.reconnect', { in: Math.round(interval) })
 	calllog('signaling', { st: 'reconnect', ms: Math.round(interval) })
+	if (!k4net.sigDown) {
+		this._k4LostSession = this.sessionId
+	}
+	k4net.downAt ??= Date.now()
 	k4net.sigDown = true
 	this.reconnectTimer = window.setTimeout(function() {
 		this.reconnectTimer = null
@@ -829,13 +839,39 @@ Signaling.Standalone.prototype.reconnect = function() {
 	}
 }
 
+Signaling.Standalone.prototype._k4ControlOnly = function() {
+	return !!this.currentCallToken && !!k4net.downAt && Date.now() - k4net.downAt < 15000
+		&& navigator.onLine !== false && mediaFlow(k4stats.peers) === 'flowing'
+}
+
+Signaling.Standalone.prototype._k4WarnWhenNeeded = function(kind) {
+	clearTimeout(this._k4WarningTimer)
+	const check = () => {
+		if (!k4net.sigDown) {
+			return
+		}
+		if (this._k4ControlOnly()) {
+			this._k4WarningTimer = setTimeout(check, 1000)
+			return
+		}
+		if (kind === 'error' && this.signalingConnectionError === null) {
+			this.signalingConnectionError = showError(t('spreed', 'Failed to connect. Retrying …'), { timeout: TOAST_PERMANENT_TIMEOUT })
+		} else if (kind === 'warning' && this.signalingConnectionWarning === null) {
+			this.signalingConnectionWarning = showWarning(t('spreed', 'Connecting is taking longer than expected …'), { timeout: TOAST_PERMANENT_TIMEOUT })
+		}
+	}
+	check()
+}
+
 Signaling.Standalone.prototype.connect = function() {
 	if (this.signalingConnectionError === null
 		&& this.signalingConnectionWarning === null) {
 		this.signalingConnectionTimeout = setTimeout(() => {
-			this.signalingConnectionWarning = showWarning(t('spreed', 'Connecting is taking longer than expected …'), {
-				timeout: TOAST_PERMANENT_TIMEOUT,
-			})
+			if (k4net.sigDown) {
+				Signaling.Standalone.prototype._k4WarnWhenNeeded.call(this, 'warning')
+			} else {
+				this.signalingConnectionWarning = showWarning(t('spreed', 'Connecting is taking longer than expected …'), { timeout: TOAST_PERMANENT_TIMEOUT })
+			}
 		}, 2000)
 	}
 
@@ -863,6 +899,13 @@ Signaling.Standalone.prototype.connect = function() {
 	window.signalingSocket = this.socket
 	// ket4tec (NAS_CLOUD#183, прогон 15.11): попытка на 9,0 с повисла в CONNECTING до 24,3 с — у сокета нет своего таймаута
 	const sock = this.socket
+	this._k4LastSendAt = Date.now()
+	this._k4SocketAt = Date.now()
+	this._k4LastReceiveAt = null
+	clearTimeout(this._k4KeepaliveTimer)
+	if (this.currentCallToken) {
+		Signaling.Standalone.prototype._k4ScheduleKeepalive.call(this, sock)
+	}
 	clearTimeout(this._k4OpenTimer)
 	this._k4OpenTimer = setTimeout(() => {
 		if (this.socket !== sock || sock.readyState !== 0) { // 0 = CONNECTING
@@ -880,6 +923,9 @@ Signaling.Standalone.prototype.connect = function() {
 		this.reconnect()
 	}, K4_OPEN_TIMEOUT_MS)
 	this.socket.onopen = function(event) {
+		if (this.socket !== sock) {
+			return
+		}
 		console.debug('Connected', event)
 		k4log('sig.open')
 		calllog('signaling', { st: 'open' })
@@ -900,9 +946,12 @@ Signaling.Standalone.prototype.connect = function() {
 		}
 	}.bind(this)
 	this.socket.onerror = function(event) {
+		if (this.socket !== sock) {
+			return
+		}
 		console.error('Error', event)
 		k4log('sig.error')
-		calllog('signaling', { st: 'error' })
+		calllog('signaling', { st: 'error', age: Date.now() - this._k4SocketAt, sent: Date.now() - this._k4LastSendAt, recv: this._k4LastReceiveAt ? Date.now() - this._k4LastReceiveAt : -1, hidden: document.hidden ? 1 : 0 })
 		if (this.signalingConnectionTimeout !== null) {
 			clearTimeout(this.signalingConnectionTimeout)
 			this.signalingConnectionTimeout = null
@@ -911,17 +960,16 @@ Signaling.Standalone.prototype.connect = function() {
 			this.signalingConnectionWarning.hideToast()
 			this.signalingConnectionWarning = null
 		}
-		if (this.signalingConnectionError === null) {
-			this.signalingConnectionError = showError(t('spreed', 'Failed to connect. Retrying …'), {
-				timeout: TOAST_PERMANENT_TIMEOUT,
-			})
-		}
 		this.reconnect()
+		Signaling.Standalone.prototype._k4WarnWhenNeeded.call(this, 'error')
 	}.bind(this)
 	this.socket.onclose = function(event) {
+		if (this.socket !== sock) {
+			return
+		}
 		console.debug('Close', event)
 		k4log('sig.close', { code: event.code, reason: String(event.reason || '').slice(0, 60) })
-		calllog('signaling', { st: 'close', code: event.code })
+		calllog('signaling', { st: 'close', code: event.code, age: Date.now() - this._k4SocketAt, sent: Date.now() - this._k4LastSendAt, recv: this._k4LastReceiveAt ? Date.now() - this._k4LastReceiveAt : -1, hidden: document.hidden ? 1 : 0 })
 		if (this.signalingConnectionTimeout !== null) {
 			clearTimeout(this.signalingConnectionTimeout)
 			this.signalingConnectionTimeout = null
@@ -940,6 +988,10 @@ Signaling.Standalone.prototype.connect = function() {
 		}
 	}.bind(this)
 	this.socket.onmessage = function(event) {
+		if (this.socket !== sock) {
+			return
+		}
+		this._k4LastReceiveAt = Date.now()
 		let data = event.data
 		if (typeof (data) === 'string') {
 			data = JSON.parse(data)
@@ -1065,6 +1117,8 @@ Signaling.Standalone.prototype.sendBye = function() {
 }
 
 Signaling.Standalone.prototype.disconnect = function() {
+	clearTimeout(this._k4KeepaliveTimer)
+	clearTimeout(this._k4WarningTimer)
 	clearTimeout(this._k4ResumeHelloTimer)
 	window.removeEventListener('online', this._k4Online) // ket4tec (NAS_CLOUD#183)
 	this.sendBye()
@@ -1111,6 +1165,10 @@ Signaling.Standalone.prototype.k4Resume = function(cb) {
 		// ignore
 	}
 	this.socket = null
+	if (!k4net.sigDown) {
+		this._k4LostSession = this.sessionId
+	}
+	k4net.downAt ??= Date.now()
 	k4net.sigDown = true
 	this.connect()
 }
@@ -1236,6 +1294,26 @@ Signaling.Standalone.prototype.sendRoomMessage = function(data) {
 	})
 }
 
+// Keep the authenticated control socket active during a call. This is not a
+// liveness probe: a successful send does not prove that media or signaling works.
+Signaling.Standalone.prototype._k4ScheduleKeepalive = function(sock) {
+	this._k4KeepaliveTimer = setTimeout(() => {
+		if (this.socket !== sock || !this.currentCallToken) {
+			return
+		}
+		if (sock.readyState === WebSocket.OPEN && this.connected && this.sessionId && this.currentCallToken
+			&& Date.now() - this._k4LastSendAt >= 15000) {
+			try {
+				sock.send(JSON.stringify({ type: 'message', message: { recipient: { type: 'session', sessionid: this.sessionId }, data: { type: 'k4Keepalive' } } }))
+				this._k4LastSendAt = Date.now()
+			} catch (error) {
+				// The normal socket error/close path owns reconnection.
+			}
+		}
+		Signaling.Standalone.prototype._k4ScheduleKeepalive.call(this, sock)
+	}, 3000)
+}
+
 Signaling.Standalone.prototype.doSend = function(msg, callback) {
 	if ((!this.connected && msg.type !== 'hello') || this.socket === null) {
 		// Defer sending any messages until the hello response has been
@@ -1253,6 +1331,7 @@ Signaling.Standalone.prototype.doSend = function(msg, callback) {
 		console.debug('Sending', msg)
 	}
 	this.socket.send(JSON.stringify(msg))
+	this._k4LastSendAt = Date.now()
 }
 
 Signaling.Standalone.prototype._getBackendUrl = function(baseURL = undefined) {
@@ -1363,7 +1442,12 @@ Signaling.Standalone.prototype.helloResponseReceived = function(data) {
 		return
 	}
 
+	clearTimeout(this._k4WarningTimer)
+	if (k4net.downAt) {
+		calllog('control_recover', { ms: Date.now() - k4net.downAt, same: this._k4LostSession && this._k4LostSession === data.hello.sessionid ? 1 : 0, media: mediaFlow(k4stats.peers), hidden: document.hidden ? 1 : 0 })
+	}
 	k4net.sigDown = false
+	k4net.downAt = null
 	this.helloResponseErrorCount = 0
 
 	if (this.signalingConnectionError !== null) {
@@ -1552,6 +1636,10 @@ Signaling.Standalone.prototype.joinCall = function(token, flags, silent, recordi
 			this._trigger('beforeJoinCall', [token])
 
 			this.currentCallToken = token
+			if (this.socket) {
+				clearTimeout(this._k4KeepaliveTimer)
+				this._k4ScheduleKeepalive(this.socket)
+			}
 			this.currentCallFlags = flags
 			this.currentCallSilent = silent
 			this.currentCallRecordingConsent = recordingConsent

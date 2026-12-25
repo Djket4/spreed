@@ -50,8 +50,40 @@ export function selfLost({ sigDown = false, offline = false, localLost = false }
 	return sigDown || offline || localLost
 }
 
+/**
+ * Only a fresh positive delta for every expected remote stream proves flow.
+ *
+ * @param {object} peers Current measured peers
+ * @param {number} now Current timestamp
+ * @return {string} Flow state
+ */
+export function mediaFlow(peers, now = Date.now()) {
+	const remote = Object.entries(peers).filter(([id]) => id !== 'local').map(([, p]) => p)
+	if (!remote.length) {
+		return 'unknown'
+	}
+	let expected = 0
+	for (const p of remote) {
+		if (!p.at || now - p.at > 5000 || now < p.at) {
+			return 'unknown'
+		}
+		for (const [available, bytes] of [[p.audioAvailable, p.ab], [p.videoAvailable && !p.videoBlocked, p.vb]]) {
+			if (available) {
+				expected++
+				if (bytes === 0) {
+					return 'lost'
+				}
+				if (bytes === null || bytes === undefined) {
+					return 'unknown'
+				}
+			}
+		}
+	}
+	return expected ? 'flowing' : 'unknown'
+}
+
 /** Общее состояние сети звонка: sigDown пишет signaling.js, selfLost — CallView. */
-export const k4net = reactive({ sigDown: false, selfLost: false })
+export const k4net = reactive({ sigDown: false, downAt: null, selfLost: false })
 
 /**
  * Кнопки плитки по тапу: первый тап показывает, второй или 3 с — прячут.
