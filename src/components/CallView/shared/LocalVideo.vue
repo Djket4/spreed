@@ -201,7 +201,7 @@ export default {
 			callViewStore: useCallViewStore(),
 			actorStore: useActorStore(),
 			tap: useTapReveal(),
-			fade: useK4VideoFade(),
+			fade: useK4VideoFade({ local: true }),
 			IconMicrophoneOffOutline,
 		}
 	},

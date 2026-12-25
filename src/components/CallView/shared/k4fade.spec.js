@@ -295,3 +295,63 @@ test('NAS_CLOUD#159 (#78): set() и размонтирование отменя�
 	await vi.advanceTimersByTimeAsync(50)
 	expect(snap().style.opacity).toBe('1') // угасание ведёт set(), старый опрос его не сбил
 })
+
+test('NAS_CLOUD#239: живой поток без размеров не должен проявляться как готовый кадр', async () => {
+	vi.useFakeTimers()
+	const proto = window.HTMLVideoElement.prototype
+	vi.spyOn(proto, 'videoWidth', 'get').mockReturnValue(0)
+	vi.spyOn(proto, 'videoHeight', 'get').mockReturnValue(0)
+	vi.spyOn(proto, 'readyState', 'get').mockReturnValue(3)
+	vi.spyOn(proto, 'currentTime', 'get').mockReturnValue(1)
+	vi.spyOn(proto, 'play').mockResolvedValue(undefined)
+	const v = document.createElement('video')
+	document.createElement('div').append(v)
+	const fade = useK4VideoFade()
+	fade.set(true, () => v)
+	await vi.advanceTimersByTimeAsync(1000)
+	expect(fade.state.opaque).toBe(false)
+})
+
+test.each(['stalled', 'remote', 'paused', 'stopped', 'muted', 'disabled', 'no clock', 'not ready', 'cancel', 'swap', 'new track', 'healthy', 'duplicate'])('NAS_CLOUD#239: local video %s', async (mode) => {
+	vi.useFakeTimers()
+	const v = document.createElement('video')
+	document.createElement('div').append(v)
+	let track = { readyState: mode === 'stopped' ? 'ended' : 'live', enabled: mode !== 'disabled', muted: mode === 'muted' }
+	const stream = { getVideoTracks: () => [track] }
+	let current = stream
+	const writes = []
+	Object.defineProperty(v, 'srcObject', {
+		get: () => current,
+		set: (x) => {
+			writes.push(x)
+			current = x
+		},
+	})
+	Object.defineProperty(v, 'currentTime', { get: () => mode === 'no clock' ? 0 : performance.now() / 1000 })
+	Object.defineProperty(v, 'paused', { get: () => mode === 'paused' })
+	Object.defineProperty(v, 'readyState', { get: () => mode === 'not ready' ? 1 : 3 })
+	Object.defineProperty(v, 'videoWidth', { get: () => mode === 'healthy' ? 720 : 0 })
+	vi.spyOn(v, 'play').mockResolvedValue(undefined)
+	vi.spyOn(v, 'pause').mockImplementation(() => {})
+	vi.spyOn(window.HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage() {}, getImageData: () => ({ data: new Array(256).fill(200) }) })
+	const fade = useK4VideoFade({ local: mode !== 'remote' })
+	fade.set(true, () => v)
+	await vi.advanceTimersByTimeAsync(700)
+	expect(writes).toEqual([])
+	if (mode === 'cancel') {
+		fade.set(false, () => v)
+	} else if (mode === 'swap') {
+		current = { ...stream }
+	} else if (mode === 'new track') {
+		track = { ...track }
+	}
+	await vi.advanceTimersByTimeAsync(300)
+	if (mode === 'duplicate') {
+		fade.set(true, () => v)
+		await vi.advanceTimersByTimeAsync(1000)
+	}
+	expect(writes).toEqual(['stalled', 'duplicate'].includes(mode) ? [null, stream] : [])
+	fade.set(false, () => v)
+	await vi.advanceTimersByTimeAsync(1000)
+	expect(writes.length).toBeLessThanOrEqual(2)
+})

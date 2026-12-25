@@ -48,9 +48,12 @@ export function hasPicture(v) {
 }
 
 /**
+ * @param {object} [options] настройки плитки
+ * @param {boolean} [options.local] собственная камера участника
  * @return {{state: {shown: boolean, opaque: boolean, full: boolean}, set: Function}} состояние плитки и переключатель
  */
-export function useK4VideoFade() {
+export function useK4VideoFade({ local = false } = {}) {
+	let recovered = false
 	// shown — обёртка видео на экране; opaque — непрозрачна; full — проявилась, облако под ней не нужно
 	const state = reactive({ shown: false, opaque: false, full: false })
 	let tok = 0
@@ -139,6 +142,7 @@ export function useK4VideoFade() {
 		cancelSwap()
 		clearTimeout(timer)
 		if (!on) {
+			recovered = false
 			leaving = true
 			stopKeep()
 			const v = getVideo()
@@ -177,6 +181,7 @@ export function useK4VideoFade() {
 		// новый кадр после включения: прошлый замерший кадр (или кадр до подмены трека) не в счёт
 		let fresh = null
 		let ct0 = 0
+		let stalled = null
 		const poll = () => {
 			if (t !== tok) {
 				return
@@ -190,6 +195,23 @@ export function useK4VideoFade() {
 				})
 			} else if (v && !fresh && v.currentTime !== ct0) {
 				fresh = true // NAS_CLOUD#279 п.3: rVFC молчит (iOS, прозрачная плитка) — новый кадр видно по ходу времени
+			}
+			// WebKit иногда проигрывает локальный поток с размером 0×0.
+			// Перепривязываем только плеер, не меняя захват и отправляемый трек.
+			if (local && !recovered) {
+				const stream = v?.srcObject
+				const track = stream?.getVideoTracks?.()[0]
+				if (!track || track.readyState !== 'live' || !track.enabled || track.muted || v.paused
+					|| v.readyState < 2 || v.videoWidth || v.videoHeight || document.hidden) {
+					stalled = null
+				} else if (stalled?.stream !== stream || stalled.track !== track || stalled.video !== v) {
+					stalled = { stream, track, video: v, at: performance.now(), time: v.currentTime }
+				} else if (performance.now() - stalled.at >= 750 && v.currentTime > stalled.time) {
+					recovered = true
+					v.srcObject = null
+					v.srcObject = stream
+					v.play()?.catch(() => {})
+				}
 			}
 			if ((fresh && v.readyState >= 2 && v.videoWidth && hasPicture(v)) || performance.now() - t0 > WAIT_MS) {
 				state.opaque = true
