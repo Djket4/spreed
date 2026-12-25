@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 import { markRaw, reactive } from 'vue'
+import { SIMULCAST } from '../../../constants.ts'
 import { calllogRtc } from '../../calllog.js'
 import EmitterMixin from '../../EmitterMixin.js'
 import { k4log } from '../../k4log.js'
@@ -424,7 +425,18 @@ CallParticipantModel.prototype = {
 			return
 		}
 
-		this.get('peer').selectSimulcastStream(simulcastVideoQualitySpatial, simulcastVideoQualityTemporal)
+		const spatial = this._k4ProtectAudio ? Math.min(simulcastVideoQualitySpatial, SIMULCAST.MEDIUM) : simulcastVideoQualitySpatial
+		this.get('peer').selectSimulcastStream(spatial, simulcastVideoQualityTemporal)
+	},
+
+	setK4AudioProtection(enabled) {
+		if (this._k4ProtectAudio === enabled) {
+			return
+		}
+		this._k4ProtectAudio = enabled
+		if (this._simulcastVideoQuality) {
+			this.setSimulcastVideoQuality(this._simulcastVideoQuality.spatial, this._simulcastVideoQuality.temporal)
+		}
 	},
 
 	setSimulcastScreenQuality(simulcastScreenQuality) {

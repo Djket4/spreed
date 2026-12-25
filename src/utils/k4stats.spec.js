@@ -12,7 +12,7 @@ vi.mock('../components/CallView/k4draw/useDrawing.js', () => ({ state: {} }))
 
 import axios from '@nextcloud/axios'
 import { calllog } from './calllog.js'
-import { classify, k4stats, sample, startK4stats, stopK4stats } from './k4stats.js'
+import { audioProtection, classify, inboundSources, k4stats, sample, startK4stats, stopK4stats } from './k4stats.js'
 
 function rep(ts, o = {}) {
 	return new Map([
@@ -157,6 +157,32 @@ describe('рантайм', () => {
 		startK4stats({ token: 't', local, collection: { callParticipantModels: models }, localMedia })
 		return h
 	}
+
+	it('measures each kind and caps all video only after sustained audio loss, then restores', async () => {
+		let n = 0
+		let good = false
+		let received = 0
+		let lost = 0
+		const pc = { getStats: vi.fn(async () => {
+			n++
+			received += good ? 100 : 90
+			lost += good ? 0 : 10
+			return rep(n * 3000, { ab: n * 1000, vb: n * 5000, pa: received, lost, pv: n * 100 })
+		}) }
+		const setGuard = vi.fn()
+		const model = { get: (k) => ({ peerId: 'peer1234567', peer: { pc }, audioAvailable: true })[k], setK4AudioProtection: setGuard }
+		start([model])
+		await vi.advanceTimersByTimeAsync(12500)
+		expect(setGuard).toHaveBeenLastCalledWith(true)
+		expect(calllog).toHaveBeenCalledWith('audio_guard', { on: 1 })
+		await vi.advanceTimersByTimeAsync(3000)
+		expect(calllog).toHaveBeenCalledWith('rtc_inbound', expect.objectContaining({ peer: 'peer12', kind: 'audio', loss: 10, packets: 90, lost: 10 }))
+		expect(calllog).toHaveBeenCalledWith('rtc_inbound', expect.objectContaining({ peer: 'peer12', kind: 'video', loss: 0, packets: 100 }))
+		good = true
+		await vi.advanceTimersByTimeAsync(30000)
+		expect(setGuard).toHaveBeenLastCalledWith(false)
+		expect(calllog).toHaveBeenCalledWith('audio_guard', { on: 0 })
+	})
 
 	it('media: on берётся вторым аргументом (первый — модель)', () => {
 		const h = start()
@@ -367,5 +393,56 @@ describe('рантайм', () => {
 			expect(st.tracks[0].removeEventListener).toHaveBeenCalledTimes(3)
 			expect(pc.removeEventListener).toHaveBeenCalledTimes(2)
 		})
+	})
+})
+
+describe('separate inbound sources and audio protection', () => {
+	const report = (a, v) => new Map([
+		['audio', { type: 'inbound-rtp', kind: 'audio', ssrc: 1, timestamp: 3000, ...a }],
+		['video', { type: 'inbound-rtp', kind: 'video', ssrc: 2, timestamp: 3000, ...v }],
+	])
+	it('computes independent deltas including audio concealment and buffer delay', () => {
+		const before = report({ packetsReceived: 100, packetsLost: 2, bytesReceived: 1000, concealedSamples: 100, totalSamplesReceived: 10000, jitterBufferDelay: 1, jitterBufferEmittedCount: 100 }, { packetsReceived: 200, packetsLost: 10, bytesReceived: 2000 })
+		const after = report({ packetsReceived: 190, packetsLost: 12, bytesReceived: 2000, concealedSamples: 200, totalSamplesReceived: 11000, jitterBufferDelay: 1.2, jitterBufferEmittedCount: 110, jitter: 0.02 }, { packetsReceived: 300, packetsLost: 10, bytesReceived: 7000 })
+		const [audio, video] = inboundSources(before, after)
+		expect(audio).toMatchObject({ kind: 'audio', packets: 90, lost: 10, bytes: 1000, loss: 10, concealed: 100, samples: 1000, jitter: 20 })
+		expect(audio.delay).toBeCloseTo(20)
+		expect(video).toMatchObject({ kind: 'video', packets: 100, lost: 0, bytes: 5000, loss: 0 })
+		expect(inboundSources(null, after)[0].loss).toBeNull()
+		expect(inboundSources(after, before)[0].packets).toBeNull()
+		const replaced = report({ ...after.get('audio'), ssrc: 3 }, {})
+		expect(inboundSources(after, replaced)[0].loss).toBeNull()
+	})
+	it('does not combine isolated bad windows from different RTP sources', () => {
+		const bad = { kind: 'audio', packets: 90, bytes: 100, loss: 10, samples: null, concealed: null }
+		let state = audioProtection(null, [{ ...bad, key: 'a' }], 0)
+		state = audioProtection(state, [{ ...bad, key: 'b' }], 3000)
+		state = audioProtection(state, [{ ...bad, key: 'a' }], 6000)
+		expect(state.active).toBe(false)
+	})
+
+	it('ignores peaks, missing or silent audio, recovers with hysteresis and expires without data', () => {
+		const bad = { kind: 'audio', packets: 90, bytes: 100, loss: 10, samples: null, concealed: null }
+		const good = { ...bad, loss: 0 }
+		let state = audioProtection(null, [bad], 0)
+		state = audioProtection(state, [], 3000)
+		state = audioProtection(state, [bad], 6000)
+		state = audioProtection(state, [bad], 9000)
+		expect(state.active).toBe(false)
+		state = audioProtection(state, [bad], 12000)
+		expect(state.active).toBe(true)
+		for (let i = 1; i <= 9; i++) {
+			state = audioProtection(state, [good], 12000 + i * 3000)
+		}
+		expect(state.active).toBe(true)
+		state = audioProtection(state, [good], 42000)
+		expect(state.active).toBe(false)
+		for (let i = 1; i <= 3; i++) {
+			state = audioProtection(state, [bad], 72000 + i * 3000)
+		}
+		expect(state.active).toBe(true)
+		state = audioProtection(state, [], state.until)
+		expect(state.active).toBe(false)
+		expect(audioProtection(null, [{ ...bad, packets: 0, bytes: 0 }], 0).bad).toBe(0)
 	})
 })

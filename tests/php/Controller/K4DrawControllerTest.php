@@ -132,6 +132,22 @@ class K4DrawControllerTest extends TestCase {
 		$this->assertSame('real', $ring[0]['k']);
 	}
 
+	public function testAudioRtpStatesSurviveSanitization(): void {
+		$this->appConfig->method('getAppValueArray')->willReturn(['andrey']);
+		$controller = $this->controller('users', 'andrey');
+		$method = new \ReflectionMethod(K4DrawController::class, 'emitCalllog');
+		$events = [];
+		foreach (['capture_replaced', 'capture_skipped', 'packets_flowing', 'no_confirmation', 'stats_missing', 'unconfirmed', 'waiting', 'stall', 'private_identifier_123456'] as $state) {
+			$events[] = ['t' => 1, 'k' => 'audio_rtp', 'd' => ['state' => $state]];
+		}
+		$method->invoke($controller, $events, 'session', 'users', 'name', 1);
+		$rows = $this->store['k4calllog/abc123'];
+		$this->assertSame('capture_replaced', $rows[0]['d']->state);
+		$this->assertSame('capture_skipped', $rows[1]['d']->state);
+		$this->assertSame('no_confirmation', $rows[3]['d']->state);
+		$this->assertSame('<id>', $rows[8]['d']->state);
+	}
+
 	public function testFeedHasNoAdminRequired(): void {
 		$attrs = (new \ReflectionMethod(K4DrawController::class, 'calllogFeed'))->getAttributes(\OCP\AppFramework\Http\Attribute\NoAdminRequired::class);
 		$this->assertNotEmpty($attrs);

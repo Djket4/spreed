@@ -159,6 +159,80 @@ export function sample(prevReport, report, dir = 'in') {
 }
 
 /**
+ * Separate receive counters by RTP source (report id) and media kind. Missing or reset counters stay null.
+ *
+ * @param previous
+ * @param report
+ */
+export function inboundSources(previous, report) {
+	const sources = []
+	report.forEach((current, id) => {
+		const kind = current.kind || current.mediaType
+		if (current.type !== 'inbound-rtp' || !['audio', 'video'].includes(kind)) {
+			return
+		}
+		const old = previous?.get(id)
+		const matching = old?.type === current.type && (old.kind || old.mediaType) === kind
+			&& (old.ssrc === undefined || current.ssrc === undefined || old.ssrc === current.ssrc)
+		const delta = (key) => {
+			const a = num(current[key])
+			const b = matching ? num(old[key]) : null
+			return a !== null && b !== null && a >= b ? a - b : null
+		}
+		const packets = delta('packetsReceived')
+		const lost = delta('packetsLost')
+		const emitted = delta('jitterBufferEmittedCount')
+		const delay = delta('jitterBufferDelay')
+		const samples = delta('totalSamplesReceived')
+		const concealed = delta('concealedSamples')
+		sources.push({
+			id,
+			kind,
+			packets,
+			lost,
+			bytes: delta('bytesReceived'),
+			loss: packets !== null && lost !== null && packets + lost > 0 ? 100 * lost / (packets + lost) : null,
+			jitter: num(current.jitter) === null ? null : current.jitter * 1000,
+			concealed,
+			samples,
+			delay: emitted > 0 && delay !== null ? delay * 1000 / emitted : null,
+		})
+	})
+	return sources
+}
+
+/**
+ * A bounded video reduction: three bad windows, ten good windows, or a 60-second expiry.
+ *
+ * @param previous
+ * @param sources
+ * @param now
+ */
+export function audioProtection(previous, sources, now) {
+	const state = { active: false, bad: 0, good: 0, until: 0, cooldown: 0, ...previous }
+	if (state.active && now >= state.until) {
+		return { ...state, active: false, bad: 0, good: 0, cooldown: now + 30000 }
+	}
+	const valid = sources.filter((s) => s.kind === 'audio' && s.packets >= 20 && s.bytes > 0 && s.loss !== null)
+	if (!valid.length) {
+		return { ...state, bad: 0, good: 0 }
+	}
+	const badSources = valid.filter((s) => s.loss >= 10 || (s.samples > 0 && s.concealed !== null && s.concealed / s.samples >= 0.1))
+	const bad = badSources.find((s) => s.key === state.badKey) || badSources[0]
+	const good = valid.every((s) => s.loss < 3 && (s.samples === null || s.concealed === null || s.samples === 0 || s.concealed / s.samples < 0.03))
+	state.bad = bad ? (bad.key === state.badKey ? state.bad + 1 : 1) : 0
+	state.badKey = bad?.key
+	state.good = good ? state.good + 1 : 0
+	if (!state.active && now >= state.cooldown && state.bad >= 3) {
+		return { ...state, active: true, bad: 0, good: 0, until: now + 60000 }
+	}
+	if (state.active && state.good >= 10) {
+		return { ...state, active: false, bad: 0, good: 0, cooldown: now + 30000 }
+	}
+	return state
+}
+
+/**
  * Все заявленные участником потоки молчат (null = нет данных, не молчание).
  *
  * @param {object} s результат sample()
@@ -242,6 +316,7 @@ const subs = new Map() // дорожка/pc -> снять подписки
 let curPc = null
 let flowed = false // в этом соединении видео уже уходило (vb > 0)
 const per = {} // id -> { report, st, key, last }
+let protection = null
 
 const EMPTY = { kbps: null, loss: null, rtt: null, jit: null, fps: null, out: null, path: null, proto: null, lt: null, rt: null, ab: null, vb: null, hv: null, qlim: null, encfps: null }
 const lvlOf = (q) => (q >= 4 ? 'red' : q === 3 ? 'yellow' : null)
@@ -254,12 +329,15 @@ const clean = (d) => Object.fromEntries(Object.entries(d).filter(([, v]) => v !=
  * @param pc
  * @param dir
  * @param flags
+ * @param session
  */
-async function measure(id, pc, dir, flags) {
+async function measure(id, pc, dir, flags, session) {
 	const e = per[id] || (per[id] = { report: null, st: null, key: null })
 	e.miss = 0
+	e.sources = []
 	if (e.pc !== pc) {
 		e.pc = pc
+		e.sourceIds = new Map()
 		e.report = null // отчёт другого pc: дельта счётчиков была бы мусором
 	}
 	let s = EMPTY // нет pc или getStats упал: «обрыв» всё равно считаем по connectionState
@@ -272,11 +350,19 @@ async function measure(id, pc, dir, flags) {
 					to = setTimeout(rej, STATS_TIMEOUT_MS, new Error('getStats timeout'))
 				}),
 			]).finally(() => clearTimeout(to))
+			if (ctx !== session) {
+				return
+			}
 			s = sample(e.report, report, dir)
+			e.sources = dir === 'in' ? inboundSources(e.report, report) : []
 			e.report = report
 		} catch (err) {
+			e.sources = []
 			// ignore
 		}
+	}
+	if (ctx !== session) {
+		return
 	}
 	const res = classify(e.st, s, flags)
 	e.st = res.state
@@ -296,6 +382,18 @@ async function measure(id, pc, dir, flags) {
 /** Строка rtc_stats: сводка по своему каналу и всем входящим. */
 function logStats() {
 	const up = per.local?.last
+	for (const [id, entry] of Object.entries(per)) {
+		if (id === 'local') {
+			continue
+		}
+		for (const source of entry.sources || []) {
+			entry.sourceIds ||= new Map()
+			if (!entry.sourceIds.has(source.id)) {
+				entry.sourceIds.set(source.id, entry.sourceIds.size + 1)
+			}
+			calllog('rtc_inbound', clean({ peer: id.slice(0, 6), src: entry.sourceIds.get(source.id), kind: source.kind, packets: source.packets, bytes: source.bytes, lost: source.lost, loss: round(source.loss, 1), jitter: round(source.jitter, 1), concealed: source.concealed, samples: source.samples, delay: round(source.delay, 1) }))
+		}
+	}
 	const peers = Object.entries(per).filter(([id]) => id !== 'local').map(([, e]) => e)
 	const sum = (k) => peers.reduce((a, e) => a + (e.last?.[k] ?? 0), 0)
 	const vals = (k) => peers.map((e) => e.last?.[k]).filter((v) => v !== null && v !== undefined)
@@ -397,6 +495,7 @@ async function tick() {
 	if (!ctx || busy) {
 		return
 	}
+	const session = ctx
 	busy = true // не наслаиваем замеры, если getStats на слабом телефоне идёт дольше шага
 	try {
 		const jobs = []
@@ -407,13 +506,13 @@ async function tick() {
 			seen.add('local')
 			const a = ctx.analyzer?.attributes
 			const own = lvlOf(Math.max(a?.senderConnectionQualityAudio || 0, a?.senderConnectionQualityVideo || 0))
-			jobs.push(measure('local', lpc, 'out', { conn: lconn, own }))
+			jobs.push(measure('local', lpc, 'out', { conn: lconn, own }, session))
 		}
 		for (const m of ctx.collection.callParticipantModels) {
 			const id = m.get('peerId')
 			if (id) {
 				seen.add(id)
-				jobs.push(measure(id, m.get('peer')?.pc, 'in', { conn: m.get('connectionState'), videoAvailable: m.get('videoAvailable'), videoBlocked: m.get('videoBlocked'), audioAvailable: m.get('audioAvailable') }))
+				jobs.push(measure(id, m.get('peer')?.pc, 'in', { conn: m.get('connectionState'), videoAvailable: m.get('videoAvailable'), videoBlocked: m.get('videoBlocked'), audioAvailable: m.get('audioAvailable') }, session))
 			}
 		}
 		for (const id of Object.keys(per)) {
@@ -424,6 +523,22 @@ async function tick() {
 			}
 		}
 		await Promise.allSettled(jobs)
+		if (ctx !== session) {
+			return
+		}
+		if (ctx) {
+			const sources = ctx.collection.callParticipantModels.flatMap((m) => m.get('audioAvailable') === true
+				? (per[m.get('peerId')]?.sources || []).map((s) => ({ ...s, key: `${m.get('peerId')}:${s.id}` }))
+				: [])
+			const active = protection?.active || false
+			protection = audioProtection(protection, sources, Date.now())
+			for (const m of ctx.collection.callParticipantModels) {
+				m.setK4AudioProtection?.(protection.active)
+			}
+			if (active !== protection.active) {
+				calllog('audio_guard', { on: protection.active ? 1 : 0 })
+			}
+		}
 		ctx && checkSendZero(lpc, lconn)
 		if (ctx && ++tickN % LOG_EVERY === 0) {
 			logStats()
@@ -497,6 +612,8 @@ export function startK4stats(c) {
 export function stopK4stats() {
 	clearInterval(timer)
 	clearInterval(lagTimer)
+	ctx?.collection?.callParticipantModels?.forEach((m) => m.setK4AudioProtection?.(false))
+	protection = null
 	timer = ctx = lagTimer = null
 	lagMax = 0
 	zeroTick = -1000

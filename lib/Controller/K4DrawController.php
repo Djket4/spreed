@@ -517,7 +517,9 @@ class K4DrawController extends AEnvironmentAwareOCSController {
 			$d = [];
 			foreach (is_array($e['d'] ?? null) ? array_slice($e['d'], 0, 12, true) : [] as $key => $val) {
 				if (is_string($key) && preg_match('/^[a-z]{1,12}$/', $key) && is_scalar($val)) {
-					$d[$key] = is_string($val) ? $clean($val, 120) : $val;
+					// These fixed diagnostics are not identifiers; preserve them verbatim.
+					$audioState = $e['k'] === 'audio_rtp' && $key === 'state' && in_array($val, ['capture_replaced', 'capture_skipped', 'packets_flowing', 'no_confirmation', 'stats_missing', 'unconfirmed', 'waiting', 'stall'], true);
+					$d[$key] = is_string($val) && !$audioState ? $clean($val, 120) : $val;
 				}
 			}
 			// время события = приём минус «возраст» события на часах клиента (сдвиг часов клиента не важен)
