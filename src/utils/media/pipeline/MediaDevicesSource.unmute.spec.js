@@ -4,7 +4,7 @@
  */
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
-vi.mock('../../browserCheck.ts', () => ({ isIOS: true, isChromium: false }))
+vi.mock('../../browserCheck.ts', () => ({ isIOS: true, isSafari: false, isChromium: false }))
 import { mediaDevicesManager } from '../../webrtc/index.js'
 import MediaDevicesSource from './MediaDevicesSource.js'
 

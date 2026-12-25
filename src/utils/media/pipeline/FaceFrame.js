@@ -211,6 +211,7 @@ export function holdZoom(d, zoom, now, r = range) {
 // детекциями по близости центров; в охват входит рамка, державшаяся подряд >= STABLE_MS, и выходит через STABLE_MS после
 // последнего появления. Пока устойчивых нет (первые 600 мс) — охват по текущим рамкам.
 const STABLE_MS = 600
+const STABLE_LOST_MS = 2000
 const TRACK_SPEED = 1 // допустимая скорость лица для сопоставления, ширин кадра в секунду
 
 /**
@@ -223,7 +224,7 @@ export function stableFaces(d, faces, now) {
 	// срок жизни и «устойчивости» — не меньше 2.5 средних интервалов детекции (в режиме плиток они реже 600 мс)
 	const ts = (d.dts = [...(d.dts || []), now].slice(-6))
 	const hold = Math.max(STABLE_MS, ts.length > 1 ? 2.5 * (now - ts[0]) / (ts.length - 1) : 0)
-	const tr = (d.tr = (d.tr || []).filter((t) => now - t.last <= hold))
+	const tr = (d.tr = (d.tr || []).filter((t) => now - t.last <= (t.stable ? Math.max(hold, STABLE_LOST_MS) : hold)))
 	if (faces.length) {
 		const used = new Set()
 		const fresh = []
@@ -312,17 +313,38 @@ let lastTs = 0
 const nextTs = (now) => (lastTs = Math.max(lastTs + 1, Math.round(now)))
 
 let detectorPromise = null
+/**
+ *
+ * @param delegate
+ */
+function detectorOptions(delegate) {
+	return {
+		baseOptions: {
+			modelAssetPath: new URL('../effects/virtual-background/vendor/models/blaze_face_short_range.tflite', import.meta.url).pathname,
+			...(delegate ? { delegate } : {}),
+		},
+		runningMode: 'VIDEO',
+	}
+}
+
+/** @return {Promise<FaceDetector>} */
+export async function createCpuFaceDetector() {
+	return FaceDetector.createFromOptions(await getWasmFileset(), detectorOptions('CPU'))
+}
+
 /** @return {Promise<FaceDetector>} общий детектор */
-function getDetector() {
+export function getDetector() {
 	if (!detectorPromise) {
 		detectorPromise = (async () => {
 			const fileset = await getWasmFileset()
-			return FaceDetector.createFromOptions(fileset, {
-				baseOptions: {
-					modelAssetPath: new URL('../effects/virtual-background/vendor/models/blaze_face_short_range.tflite', import.meta.url).pathname,
-				},
-				runningMode: 'VIDEO',
-			})
+			try {
+				return await FaceDetector.createFromOptions(fileset, detectorOptions())
+			} catch (error) {
+				if (!/activeTexture|webgl/i.test(String(error))) {
+					throw error
+				}
+				return FaceDetector.createFromOptions(fileset, detectorOptions('CPU'))
+			}
 		})()
 		detectorPromise.catch(() => {
 			detectorPromise = null
@@ -379,6 +401,8 @@ export default class FaceFrame extends TrackSinkSource {
 		this._outputTrack = null
 		this._frozen = null // причина остановки слежения (детектор, мощность) — до смены уровня человеком
 		this._unsubscribe = onFaceFrameLevelChange(() => {
+			this._cancelRecovery()
+			this._recoveryUsed = false
 			this._frozen = null
 			this._apply({ levelChanged: true })
 		})
@@ -394,6 +418,8 @@ export default class FaceFrame extends TrackSinkSource {
 	}
 
 	_handleInputTrack(trackId, newTrack) {
+		this._cancelRecovery()
+		this._recoveryUsed = false
 		this._apply()
 	}
 
@@ -410,6 +436,7 @@ export default class FaceFrame extends TrackSinkSource {
 			this._setOutputTrackEnabled('default', enabled)
 		}
 		if (!enabled) {
+			this._cancelRecovery()
 			this._stopDigital()
 			this._setOutput(this.getInputTrack())
 			this._setPath('off', 'камера выключена')
@@ -863,6 +890,7 @@ export default class FaceFrame extends TrackSinkSource {
 
 		// вкладка в фоне: rAF/rVFC стоят, fps 0 — это не поломка, страховку не судим
 		if (document.hidden) {
+			d.recoveryHealthySince = 0
 			d.lowSince = 0
 			d.startedAt = now
 			d.outAt = now
@@ -887,9 +915,17 @@ export default class FaceFrame extends TrackSinkSource {
 		if (mark !== d.outMark) {
 			d.outMark = mark
 			d.outAt = now
+			if (this._recoveryUsed && hasCounter) {
+				d.recoveryHealthySince ||= now
+				if (now - d.recoveryHealthySince >= 15000) {
+					this._recoveryUsed = false
+				}
+			}
 		} else if (now - d.outAt > STALL_MS && d.input.readyState === 'live' && d.input.enabled) {
 			this._fallback(d, 'output', `выходной трек встал через ${Math.round((now - d.outAt) / 1000)} с`)
 			return
+		} else if (now - d.outAt > 1500) {
+			d.recoveryHealthySince = 0
 		}
 		// ket4tec (NAS_CLOUD#160): сбой — отрисовка заметно отстаёт от входа; вход сам по себе 12 к/с — не сбой
 		// rvfc и settings — не точный счёт (Safari): порог не строже прежнего MIN_FPS. Заявленная частота (settings) — не измерение: слабая камера отдаёт меньше заявленного, порог не выше прежнего MIN_FPS
@@ -938,8 +974,8 @@ export default class FaceFrame extends TrackSinkSource {
 		}
 	}
 
-	// откат на исходный трек: уровень «Выкл» до перезагрузки страницы (селектор покажет), путь 'fallback'.
-	// Выбор человека в localStorage не трогаем: один сбой не выключает кадр по лицу навсегда (NAS_CLOUD#160).
+	// Временный сбой входа или выхода сохраняет выбор и допускает одну попытку после новых кадров.
+	// Остальные ошибки выключают уровень до перезагрузки, не меняя сохранённый выбор.
 	_fallback(d, kind, reason) {
 		if (d.stopped) {
 			return
@@ -967,13 +1003,80 @@ export default class FaceFrame extends TrackSinkSource {
 		}
 		const input = d.input
 		this._stopDigital()
-		setFaceFrameLevel('off', { persist: false })
+		const recoverable = kind === 'input' || kind === 'output'
+		if (!recoverable) {
+			setFaceFrameLevel('off', { persist: false })
+		}
 		this._setOutput(input)
 		this._setPath('fallback', kind)
 		if (window.__k4ffStats) {
 			window.__k4ffStats.path = 'fallback'
 		}
-		showWarning(kind === 'detector' ? FALLBACK_TEXT.detectorFallback : FALLBACK_TEXT[kind] ?? FALLBACK_TEXT.error)
+		if (recoverable) {
+			this._recoverAfterFrame(input)
+		} else {
+			showWarning(kind === 'detector' ? FALLBACK_TEXT.detectorFallback : FALLBACK_TEXT[kind] ?? FALLBACK_TEXT.error)
+		}
+	}
+
+	_recoverAfterFrame(input) {
+		if (this._recoveryUsed || !input || !input.enabled || input.readyState !== 'live') {
+			return
+		}
+		this._recoveryUsed = true
+		const video = document.createElement('video')
+		if (!video.requestVideoFrameCallback) {
+			return
+		}
+		video.muted = true
+		video.playsInline = true
+		video.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;pointer-events:none'
+		video.srcObject = new MediaStream([input])
+		document.body.appendChild(video)
+		const recovery = { video, input }
+		this._recovery = recovery
+		recovery.timer = setTimeout(() => this._cancelRecovery(), 30000)
+		let seenFrame = false
+		let previousFrame
+		const onFrame = (now, metadata = {}) => {
+			if (this._recovery !== recovery) {
+				return
+			}
+			if (input.muted || document.hidden) {
+				seenFrame = false
+				recovery.frame = video.requestVideoFrameCallback(onFrame)
+				return
+			}
+			if (!seenFrame) {
+				seenFrame = true
+				previousFrame = metadata.presentedFrames ?? metadata.mediaTime
+				recovery.frame = video.requestVideoFrameCallback(onFrame)
+				return
+			}
+			const currentFrame = metadata.presentedFrames ?? metadata.mediaTime
+			if (currentFrame !== undefined && currentFrame === previousFrame) {
+				recovery.frame = video.requestVideoFrameCallback(onFrame)
+				return
+			}
+			this._cancelRecovery()
+			if (this.getInputTrack() === input && input.enabled && input.readyState === 'live' && !input.muted && getFaceFrameLevel() !== 'off') {
+				this._apply({ levelChanged: true })
+			}
+		}
+		recovery.frame = video.requestVideoFrameCallback(onFrame)
+		video.play().catch(() => this._recovery === recovery && this._cancelRecovery())
+	}
+
+	_cancelRecovery() {
+		const recovery = this._recovery
+		if (!recovery) {
+			return
+		}
+		this._recovery = null
+		clearTimeout(recovery.timer)
+		recovery.video.cancelVideoFrameCallback?.(recovery.frame)
+		recovery.video.srcObject = null
+		recovery.video.remove()
 	}
 
 	// рамки приходят в пикселях источника (канваса детекции) и делятся на его размер — выходят в долях кадра
@@ -1065,6 +1168,23 @@ export default class FaceFrame extends TrackSinkSource {
 			d.dmiss = (d.dmiss || 0) + (faces.length ? 0 : 1)
 			d.dtile = (d.dtile || 0) + (tile ? 1 : 0)
 		} catch (e) {
+			if (/activeTexture|webgl/i.test(String(e))) {
+				if (!d.cpuRetry) {
+					d.cpuRetry = true
+					d.detector = null
+					createCpuFaceDetector().then((detector) => {
+						if (d.stopped) {
+							detector.close()
+							return
+						}
+						d.privateDetector = detector
+						d.detector = detector
+					}).catch((error) => this._fallback(d, 'detector', 'CPU детектор не загрузился: ' + error?.message))
+				} else {
+					this._fallback(d, 'detector', 'CPU детектор не обработал кадр: ' + e?.message)
+				}
+				return
+			}
 			if (d.keepLiveInput) {
 				this._fallback(d, 'detector', 'детектор не обработал кадр: ' + e?.message)
 				return
@@ -1199,7 +1319,9 @@ export default class FaceFrame extends TrackSinkSource {
 			d.fpsFrames++
 		}
 		const recover = () => {
-			if (d.framePump !== pump || pump.recovering) return
+			if (d.framePump !== pump || pump.recovering) {
+				return
+			}
 			pump.recovering = true
 			clearTimeout(pump.timeout)
 			pump.reader?.cancel().catch(() => {})
@@ -1226,7 +1348,9 @@ export default class FaceFrame extends TrackSinkSource {
 				arm()
 				while (d.framePump === pump && !pump.recovering) {
 					const { value, done } = await pump.reader.read()
-					if (done) break
+					if (done) {
+						break
+					}
 					try {
 						if (!pump.recovering) {
 							draw(value, value.displayWidth, value.displayHeight)
@@ -1263,6 +1387,8 @@ export default class FaceFrame extends TrackSinkSource {
 			return
 		}
 		d.stopped = true
+		d.privateDetector?.close()
+		d.privateDetector = null
 		this._stopFramePump(d)
 		this._lastWin = d.placed && d.lastFace ? { ...d.win } : null
 		clearTimeout(d.rvfcTimer)
@@ -1289,6 +1415,7 @@ export default class FaceFrame extends TrackSinkSource {
 	}
 
 	destroy() {
+		this._cancelRecovery()
 		this._unsubscribe()
 		this._stopDigital()
 		this._applyToken++

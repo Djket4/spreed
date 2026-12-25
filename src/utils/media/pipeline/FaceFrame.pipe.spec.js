@@ -65,9 +65,9 @@ describe('FaceFrame в цепочке превью', () => {
 		}).then(() => {
 			expect(ff.path).toBe('fallback')
 			expect(ff.getOutputTrack()).toBe(track)
-			expect(getFaceFrameLevel()).toBe('off')
+			expect(getFaceFrameLevel()).toBe('auto')
 			expect(localStorage.getItem('k4FaceFrameLevel')).toBe('auto') // откат не сохраняется (NAS_CLOUD#160)
-			expect(showWarning).toHaveBeenLastCalledWith(FALLBACK_TEXT.input)
+			expect(showWarning).not.toHaveBeenCalled()
 			expect(warn).toHaveBeenCalled()
 			expect(document.querySelector('video')).toBeNull()
 			vi.useRealTimers()
@@ -115,8 +115,8 @@ describe('FaceFrame в цепочке превью', () => {
 		ff._setInputTrack('default', track)
 		return vi.advanceTimersByTimeAsync(4100).then(() => {
 			expect(ff.getOutputTrack()).toBe(track)
-			expect(getFaceFrameLevel()).toBe('off')
-			expect(showWarning).toHaveBeenCalledTimes(1)
+			expect(getFaceFrameLevel()).toBe('auto')
+			expect(showWarning).not.toHaveBeenCalled()
 			if (vw) {
 				Object.defineProperty(window.HTMLVideoElement.prototype, 'videoWidth', vw)
 			}
@@ -242,7 +242,7 @@ describe('FaceFrame в цепочке превью', () => {
 			await vi.advanceTimersByTimeAsync(3600)
 			expect(ff.getOutputTrack()).toBe(track)
 			expect(console.error.mock.calls.some((c) => String(c[1]).includes('выходной трек не отдаёт кадры'))).toBe(true)
-			expect(showWarning).toHaveBeenCalledWith(FALLBACK_TEXT.output)
+			expect(showWarning).not.toHaveBeenCalled()
 			expect(document.body.contains(probe)).toBe(false)
 		} finally {
 			restore()

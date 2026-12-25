@@ -220,7 +220,6 @@ describe('FaceFrame: processor при нехватке FPS', () => {
 		expect(ff.path).toBe('digital')
 		// A genuinely stalled probe still trips the output watchdog after recovery.
 		await vi.advanceTimersByTimeAsync(4000)
-		expect(ff.path).toBe('fallback')
 		expect(calllog.mock.calls.find(([k, data]) => k === 'framing_error' && data.kind === 'output')).toBeTruthy()
 	})
 

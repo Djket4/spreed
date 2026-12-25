@@ -5,7 +5,7 @@
 
 // NAS_CLOUD#160: постоянный сторож — выходной трек встал после публикации -> откат один раз; идёт -> без отката
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
-import FaceFrame, { FALLBACK_TEXT, setFaceFrameLevel } from './FaceFrame.js'
+import FaceFrame, { setFaceFrameLevel } from './FaceFrame.js'
 
 const showWarning = vi.hoisted(() => vi.fn())
 const calllog = vi.hoisted(() => vi.fn())
@@ -63,7 +63,12 @@ describe('FaceFrame: сторож выхода', () => {
 		vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden)
 		let push
 		const cancel = vi.fn()
-		const stream = new ReadableStream({ start(c) { push = (frame) => c.enqueue(frame) }, cancel })
+		const stream = new ReadableStream({
+			start(c) {
+				push = (frame) => c.enqueue(frame)
+			},
+			cancel,
+		})
 		vi.stubGlobal('MediaStreamTrackProcessor', class {
 			readable = stream
 		})
@@ -99,7 +104,9 @@ describe('FaceFrame: сторож выхода', () => {
 		let hidden = false
 		vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden)
 		const requestFrame = vi.fn((callback) => setTimeout(() => {
-			if (!hidden) callback(performance.now(), { mediaTime: performance.now() / 1000 })
+			if (!hidden) {
+				callback(performance.now(), { mediaTime: performance.now() / 1000 })
+			}
 		}, 33))
 		vproto.requestVideoFrameCallback = requestFrame
 		vproto.cancelVideoFrameCallback = (id) => clearTimeout(id)
@@ -187,8 +194,7 @@ describe('FaceFrame: сторож выхода', () => {
 		expect(ff.path).toBe('fallback')
 		expect(stallCalls()).toHaveLength(1)
 		expect(stallCalls()[0][1].reason).toMatch(/^выходной трек встал через \d+ с$/)
-		expect(showWarning).toHaveBeenCalledTimes(1)
-		expect(showWarning).toHaveBeenCalledWith(FALLBACK_TEXT.output)
+		expect(showWarning).not.toHaveBeenCalled()
 		await vi.advanceTimersByTimeAsync(5000)
 		expect(stallCalls()).toHaveLength(1)
 	})
@@ -201,6 +207,16 @@ describe('FaceFrame: сторож выхода', () => {
 		expect(ff._digital.published).toBe(true)
 		expect(ff.path).toBe('digital')
 		expect(stallCalls()).toHaveLength(0)
+	})
+
+	test('после устойчивого выхода разрешена попытка для следующего отдельного сбоя', async () => {
+		vproto.getVideoPlaybackQuality = () => ({ totalVideoFrames: Math.floor(performance.now() / 33) })
+		ff._recoveryUsed = true
+		await vi.advanceTimersByTimeAsync(18000)
+		expect(ff._recoveryUsed).toBe(false)
+		const retry = vi.spyOn(ff, '_recoverAfterFrame')
+		ff._fallback(ff._digital, 'output', 'second stall')
+		expect(retry).toHaveBeenCalledTimes(1)
 	})
 
 	// currentTime у MediaStream растёт и без кадров: при наличии счётчика кадров он в метку не входит

@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
-import { isChromium, isIOS } from '../../browserCheck.ts'
+import { isChromium, isIOS, isSafari } from '../../browserCheck.ts'
 import { mediaDevicesManager } from '../../webrtc/index.js'
 import TrackSource from './TrackSource.js'
 
@@ -62,6 +62,15 @@ export default class MediaDevicesSource extends TrackSource {
 		this._active = false
 		this._captureGeneration = 0
 		this._handleVisibilityChangedBound = this._handleVisibilityChanged.bind(this)
+		this.on('outputTrackSet', (source, id, track) => {
+			if (id !== 'audio' || !isSafari) {
+				return
+			}
+			this._interruptedAudioTrack?.removeEventListener('mute', this._handleVisibilityChangedBound)
+			clearTimeout(this._foregroundAudioTimer)
+			this._interruptedAudioTrack = track
+			track?.addEventListener('mute', this._handleVisibilityChangedBound)
+		})
 	}
 
 	isAudioAllowed() {
@@ -199,7 +208,7 @@ export default class MediaDevicesSource extends TrackSource {
 
 		this._setOutputTrack('audio', audioTrack)
 		this._setOutputTrack('video', videoTrack)
-		if (isIOS) {
+		if (isIOS || isSafari) {
 			document.addEventListener('visibilitychange', this._handleVisibilityChangedBound)
 		}
 
@@ -407,9 +416,11 @@ export default class MediaDevicesSource extends TrackSource {
 			if (permission.state !== 'granted' || !this._active || generation !== this._captureGeneration
 				|| document.visibilityState !== 'visible' || !this._audioAllowed
 				|| this.getOutputTrack('audio') !== track || !track.enabled || !track.muted
-				|| this._pendingAudioInputIdChangedCount || mediaDevicesManager.get('audioInputId') === null) {
+				|| this._pendingAudioInputIdChangedCount || mediaDevicesManager.get('audioInputId') === null
+				|| (this._audioRecoveryAt !== undefined && Date.now() - this._audioRecoveryAt < 15000)) {
 				return
 			}
+			this._audioRecoveryAt = Date.now()
 			this._handleAudioInputIdChanged(mediaDevicesManager, mediaDevicesManager.get('audioInputId'), 'callchange', true)
 		}, 3000)
 	}

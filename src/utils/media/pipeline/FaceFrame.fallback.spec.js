@@ -138,6 +138,70 @@ describe('FaceFrame: откат', () => {
 		expect(out.stop).not.toHaveBeenCalled()
 	})
 
+	test.each(['input', 'output'])('%s: одна попытка после нового кадра, ручное выключение отменяет её', async (kind) => {
+		let frame
+		vproto.requestVideoFrameCallback = vi.fn((cb) => {
+			frame = cb
+			return 1
+		})
+		vproto.cancelVideoFrameCallback = vi.fn()
+		const { track } = start()
+		ff._fallback(ff._digital, kind, 'interrupted')
+		expect(ff.path).toBe('fallback')
+		expect(getFaceFrameLevel()).toBe('auto')
+		const apply = vi.spyOn(ff, '_apply')
+		frame(0, { presentedFrames: 1 })
+		expect(apply).not.toHaveBeenCalled()
+		frame(0, { presentedFrames: 1 })
+		expect(apply).not.toHaveBeenCalled()
+		frame(0, { presentedFrames: 2 })
+		expect(apply).toHaveBeenCalledTimes(1)
+		ff._fallback(ff._digital, kind, 'again')
+		expect(ff._recovery).toBeNull()
+		delete vproto.requestVideoFrameCallback
+		delete vproto.cancelVideoFrameCallback
+	})
+
+	test('ручное отключение кадрирования отменяет ожидающий кадр', () => {
+		let frame
+		vproto.requestVideoFrameCallback = vi.fn((cb) => {
+			frame = cb
+			return 1
+		})
+		vproto.cancelVideoFrameCallback = vi.fn()
+		start()
+		ff._fallback(ff._digital, 'input', 'interrupted')
+		setFaceFrameLevel('off')
+		const apply = vi.spyOn(ff, '_apply')
+		frame()
+		expect(apply).not.toHaveBeenCalled()
+		delete vproto.requestVideoFrameCallback
+		delete vproto.cancelVideoFrameCallback
+	})
+
+	test.each(['camera', 'destroy'])('ожидание кадра отменяется: %s', (action) => {
+		let frame
+		vproto.requestVideoFrameCallback = vi.fn((cb) => {
+			frame = cb
+			return 1
+		})
+		vproto.cancelVideoFrameCallback = vi.fn()
+		const { track } = start()
+		ff._fallback(ff._digital, 'output', 'stalled')
+		if (action === 'camera') {
+			track.enabled = false
+			ff._handleInputTrackEnabled('default', false)
+		} else {
+			ff.destroy()
+		}
+		const apply = vi.spyOn(ff, '_apply')
+		frame()
+		expect(apply).not.toHaveBeenCalled()
+		expect(vproto.cancelVideoFrameCallback).toHaveBeenCalled()
+		delete vproto.requestVideoFrameCallback
+		delete vproto.cancelVideoFrameCallback
+	})
+
 	test('поздний отказ детектора: исходный трек возвращается, следующий кадр не запрашивается', async () => {
 		setFaceFrameLevel('off')
 		const { track, out } = start()
@@ -164,7 +228,9 @@ describe('FaceFrame: откат', () => {
 		await vi.advanceTimersByTimeAsync(500)
 		expect(ff.getOutputTrack()).toBe(out)
 		listeners.forEach((fn) => fn())
-		expectFallback(track, 'output')
+		expect(ff.path).toBe('fallback')
+		expect(ff.getOutputTrack()).toBe(track)
+		expect(getFaceFrameLevel()).toBe('auto')
 	})
 
 	test('отрисовка бросила исключение -> откат сразу, без ожидания сторожка', async () => {

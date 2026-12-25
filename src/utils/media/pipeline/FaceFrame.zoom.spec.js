@@ -142,6 +142,14 @@ test('мигающая вторая рамка (люстра, 400 мс вкл/в
 	expect(drift).toBeLessThanOrEqual(0.02)
 })
 
+test('два устойчивых лица: краткий пропуск второго не вызывает скачка масштаба', () => {
+	const face = { x: 0.62, y: 0.4, w: 0.1, h: 0.2 }
+	const extra = (t) => t > 6000 && t < 7500 ? null : face
+	const { zoom } = run({ size: () => 0.1, jit: 0, miss: () => false, extra, secs: 12 })
+	const aroundGap = zoom.filter((p) => p.t >= 5500 && p.t <= 8000).map((p) => p.z)
+	expect((Math.max(...aroundGap) - Math.min(...aroundGap)) / Math.min(...aroundGap)).toBeLessThan(0.05)
+})
+
 test('смена «Дальности» сбрасывает удержание масштаба', () => {
 	const d = {}
 	const z0 = holdZoom(d, 1.5, 0, 0.5)
