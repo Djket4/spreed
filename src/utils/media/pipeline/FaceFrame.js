@@ -41,6 +41,8 @@ const DETECT_FULL_PX = 320
 // ket4tec (NAS_CLOUD#160): сторона выходного квадрата не больше 720 (simulcast-верх 720p; 1080 на iPhone не вывозит),
 // при нехватке мощности ступенью ниже — вдвое
 const OUT_MAX_PX = 720
+const RECOVER_MS = 15000 // устойчивый запас перед повторной попыткой полного разрешения
+const RETRY_MS = 60000 // пауза между попытками при повторной перегрузке
 const EASE_JUDGE_MS = 3000 // после ступени остановка не раньше и только по fps, посчитанному целиком после неё
 const PROBE_POLL_MS = 1000 // после публикации живость выхода — один rVFC пробы в секунду
 const outSide = (w, h, eased) => Math.min(w, h, eased ? OUT_MAX_PX / 2 : OUT_MAX_PX)
@@ -827,6 +829,22 @@ export default class FaceFrame extends TrackSinkSource {
 				zoom: Math.round((d.win?.zoom || 1) * 100) / 100,
 				zflips: d.zflips || 0,
 			})
+			const sourcew = d.video.videoWidth
+			const sourceh = d.video.videoHeight
+			if (sourcew && sourceh && d.win) {
+				const crop = squareRect(d.win, sourcew, sourceh)
+				logEv('framing_geometry', {
+					inst: this._inst,
+					srcw: sourcew,
+					srch: sourceh,
+					x: Math.round(crop.sx),
+					y: Math.round(crop.sy),
+					crop: Math.round(crop.side),
+					outw: d.canvas.width,
+					outh: d.canvas.height,
+					eased: d.eased ? 1 : 0,
+				})
+			}
 			// ket4tec (NAS_CLOUD#160): что видит детектор — разбор «кадр не держится на лице» (доля ширины кадра, пропуски, плитки)
 			if (d.dm) {
 				logEv('framing_face', {
@@ -879,11 +897,13 @@ export default class FaceFrame extends TrackSinkSource {
 		if (d.eased && d.fpsFrom < d.easeAt) {
 			// fps ещё посчитан по окну, захватившему время до ступени — не судим
 		} else if (d.fps < lowLimit && !d.frozen) {
+			d.recoverSince = 0
 			d.lowSince = d.lowSince || now
 			if (now - d.lowSince >= LOW_FPS_MS && !d.eased) {
 				// ступень до остановки: рабочее разрешение вдвое и детектор вдвое реже; не помогло — остановка
 				d.eased = true
 				d.easeAt = now
+				d.recoverSince = 0
 				d.lowSince = 0
 				logEv('framing_ease', { inst: this._inst, drawfps: round1(d.fps || 0), infps: (d.inFps ?? null) === null ? null : round1(d.inFps) })
 			} else if (now - d.lowSince >= EASE_JUDGE_MS && now - d.easeAt >= EASE_JUDGE_MS) {
@@ -904,6 +924,17 @@ export default class FaceFrame extends TrackSinkSource {
 			}
 		} else {
 			d.lowSince = 0
+			if (d.eased && !d.frozen && d.inSrc !== 'settings' && d.inFps > 0 && d.fps > 0 && d.fps >= d.inFps * 0.9) {
+				d.recoverSince ||= now
+				if (now - d.recoverSince >= RECOVER_MS && (!d.lastRecovery || now - d.lastRecovery >= RETRY_MS)) {
+					d.eased = false
+					d.lastRecovery = now
+					d.recoverSince = 0
+					logEv('framing_recover', { inst: this._inst, drawfps: round1(d.fps), infps: round1(d.inFps) })
+				}
+			} else {
+				d.recoverSince = 0
+			}
 		}
 	}
 

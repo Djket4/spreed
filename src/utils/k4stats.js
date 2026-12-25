@@ -188,6 +188,9 @@ export function inboundSources(previous, report) {
 		sources.push({
 			id,
 			kind,
+			w: num(current.frameWidth),
+			h: num(current.frameHeight),
+			fps: num(current.framesPerSecond),
 			packets,
 			lost,
 			bytes: delta('bytesReceived'),
@@ -335,6 +338,7 @@ async function measure(id, pc, dir, flags, session) {
 	const e = per[id] || (per[id] = { report: null, st: null, key: null })
 	e.miss = 0
 	e.sources = []
+	e.layers = []
 	if (e.pc !== pc) {
 		e.pc = pc
 		e.sourceIds = new Map()
@@ -355,9 +359,11 @@ async function measure(id, pc, dir, flags, session) {
 			}
 			s = sample(e.report, report, dir)
 			e.sources = dir === 'in' ? inboundSources(e.report, report) : []
+			e.layers = dir === 'out' ? outboundLayers(report, e.report) : []
 			e.report = report
 		} catch (err) {
 			e.sources = []
+			e.layers = []
 			// ignore
 		}
 	}
@@ -379,17 +385,89 @@ async function measure(id, pc, dir, flags, session) {
 	k4stats.peers[id] = { kbps: s.kbps, loss: s.loss, rtt: s.rtt, jit: s.jit, fps: s.fps, path: s.path, warn: res.warn }
 }
 
+/**
+ * Физический размер самой крупной видимой плитки данного участника.
+ *
+ * @param sessionId
+ * @param root
+ * @param dpr
+ */
+export function physicalTile(sessionId, root = document, dpr = window.devicePixelRatio || 1) {
+	if (!sessionId) {
+		return null
+	}
+	let best = null
+	for (const el of root.querySelectorAll('[data-tile-session-id]')) {
+		if (el.dataset.tileSessionId !== sessionId) {
+			continue
+		}
+		const rect = el.getBoundingClientRect()
+		if (rect.width > 0 && rect.height > 0 && (!best || rect.width * rect.height > best.w * best.h)) {
+			best = { w: rect.width, h: rect.height }
+		}
+	}
+	return best ? { w: Math.round(best.w * dpr), h: Math.round(best.h * dpr) } : null
+}
+
+/**
+ * Отдельная строка на каждый RTP-слой, даже когда отсутствует размер или FPS.
+ *
+ * @param report
+ * @param previous
+ */
+export function outboundLayers(report, previous) {
+	const layers = []
+	report?.forEach((current, id) => {
+		if (current.type !== 'outbound-rtp' || (current.kind || current.mediaType) !== 'video') {
+			return
+		}
+		const old = previous?.get(id)
+		const bytes = num(current.bytesSent)
+		const before = old?.type === current.type && old.ssrc === current.ssrc ? num(old.bytesSent) : null
+		layers.push({ id, rid: current.rid, active: current.active === false ? 0 : current.active === true ? 1 : null, w: num(current.frameWidth), h: num(current.frameHeight), fps: num(current.framesPerSecond), bytes: bytes !== null && before !== null && bytes >= before ? bytes - before : null })
+	})
+	return layers
+}
+
 /** Строка rtc_stats: сводка по своему каналу и всем входящим. */
 function logStats() {
 	const up = per.local?.last
+	const local = per.local
+	try {
+		const camera = ctx?.localMedia?.getWebRtc?.()?.webrtc?._mediaDevicesSource?.getOutputTrack('video')?.getSettings?.()
+		if (camera) {
+			calllog('rtc_capture', clean({ w: num(camera.width), h: num(camera.height), fps: num(camera.frameRate) }))
+		}
+	} catch (e) {
+		// Сбор размера камеры не должен мешать остальной статистике.
+	}
+	for (const layer of local?.layers || []) {
+		local.sourceIds ||= new Map()
+		if (!local.sourceIds.has(layer.id)) {
+			local.sourceIds.set(layer.id, local.sourceIds.size + 1)
+		}
+		calllog('rtc_layer', clean({ src: local.sourceIds.get(layer.id), rid: layer.rid, active: layer.active, w: layer.w, h: layer.h, fps: layer.fps, bytes: layer.bytes }))
+	}
+	local?.report?.forEach((source) => {
+		if (source.type === 'media-source' && (source.kind || source.mediaType) === 'video') {
+			calllog('rtc_source', clean({ w: num(source.width), h: num(source.height), fps: num(source.framesPerSecond) }))
+		}
+	})
 	for (const [id, entry] of Object.entries(per)) {
 		if (id === 'local') {
 			continue
 		}
+		const model = ctx?.collection.callParticipantModels.find((m) => m.get('peerId') === id)
+		const tile = physicalTile(model?.get('nextcloudSessionId'))
+		const requested = model?.get('peer')?.substream
+		calllog('rtc_view', clean({ peer: id.slice(0, 6), req: num(requested), w: tile?.w, h: tile?.h }))
 		for (const source of entry.sources || []) {
 			entry.sourceIds ||= new Map()
 			if (!entry.sourceIds.has(source.id)) {
 				entry.sourceIds.set(source.id, entry.sourceIds.size + 1)
+			}
+			if (source.kind === 'video') {
+				calllog('rtc_video', clean({ peer: id.slice(0, 6), src: entry.sourceIds.get(source.id), w: source.w, h: source.h, fps: source.fps }))
 			}
 			calllog('rtc_inbound', clean({ peer: id.slice(0, 6), src: entry.sourceIds.get(source.id), kind: source.kind, packets: source.packets, bytes: source.bytes, lost: source.lost, loss: round(source.loss, 1), jitter: round(source.jitter, 1), concealed: source.concealed, samples: source.samples, delay: round(source.delay, 1) }))
 		}

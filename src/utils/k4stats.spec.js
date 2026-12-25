@@ -12,7 +12,7 @@ vi.mock('../components/CallView/k4draw/useDrawing.js', () => ({ state: {} }))
 
 import axios from '@nextcloud/axios'
 import { calllog } from './calllog.js'
-import { audioProtection, classify, inboundSources, k4stats, sample, startK4stats, stopK4stats } from './k4stats.js'
+import { audioProtection, classify, inboundSources, k4stats, outboundLayers, physicalTile, sample, startK4stats, stopK4stats } from './k4stats.js'
 
 function rep(ts, o = {}) {
 	return new Map([
@@ -23,6 +23,34 @@ function rep(ts, o = {}) {
 		['r', { type: 'remote-candidate', candidateType: o.rt ?? 'srflx' }],
 	])
 }
+
+describe('inbound video dimensions', () => {
+	it('сохраняет фактический размер декодера для каждого источника', () => {
+		const report = new Map([['v', { type: 'inbound-rtp', kind: 'video', frameWidth: 640, frameHeight: 360, framesPerSecond: 24 }]])
+		expect(inboundSources(null, report)[0]).toMatchObject({ w: 640, h: 360, fps: 24 })
+	})
+})
+
+describe('видеодиагностика', () => {
+	it('каждый слой имеет отдельный размер и прирост байт; отсутствующие данные не считаются нулями', () => {
+		const previous = new Map([['q', { type: 'outbound-rtp', ssrc: 1, bytesSent: 10 }]])
+		const report = new Map([
+			['q', { type: 'outbound-rtp', kind: 'video', ssrc: 1, rid: 'q', active: true, frameWidth: 320, frameHeight: 180, bytesSent: 50 }],
+			['h', { type: 'outbound-rtp', kind: 'video', rid: 'h', active: false, frameWidth: 1280, frameHeight: 720 }],
+		])
+		expect(outboundLayers(report, previous)).toMatchObject([
+			{ rid: 'q', active: 1, w: 320, h: 180, bytes: 40 },
+			{ rid: 'h', active: 0, w: 1280, h: 720, bytes: null },
+		])
+	})
+
+	it('берёт крупную видимую плитку нужной сессии и учитывает DPR', () => {
+		const tile = (id, w, h) => ({ dataset: { tileSessionId: id }, getBoundingClientRect: () => ({ width: w, height: h }) })
+		const root = { querySelectorAll: () => [tile('s', 100, 50), tile('other', 900, 900), tile('s', 300, 200), tile('s', 0, 0)] }
+		expect(physicalTile('s', root, 2)).toEqual({ w: 600, h: 400 })
+		expect(physicalTile('missing', root, 2)).toBeNull()
+	})
+})
 
 describe('sample', () => {
 	it('Chrome: битрейт, потери, задержка, дрожание, fps, путь', () => {
@@ -151,12 +179,49 @@ describe('рантайм', () => {
 		expect(k4stats.peers).toEqual({})
 	})
 
-	function start(models = [], local = { get: () => undefined }) {
+	function start(models = [], local = { get: () => undefined }, camera = null) {
 		const h = {}
-		const localMedia = { on: (e, f) => Object.assign(h, { [e]: f }), off: () => {} }
+		const localMedia = { on: (e, f) => Object.assign(h, { [e]: f }), off: () => {}, getWebRtc: () => camera ? { webrtc: { _mediaDevicesSource: { getOutputTrack: () => camera } } } : null }
 		startK4stats({ token: 't', local, collection: { callParticipantModels: models }, localMedia })
 		return h
 	}
+
+	it('пишет геометрию, запрос слоя и каждый исходящий слой в допустимом формате', async () => {
+		let n = 0
+		const received = { getStats: async () => new Map([['v', { type: 'inbound-rtp', kind: 'video', frameWidth: 640, frameHeight: 360, framesPerSecond: 24 }]]) }
+		const sent = { getStats: async () => {
+			n++
+			return new Map([
+				['q', { type: 'outbound-rtp', kind: 'video', rid: 'q', active: true, frameWidth: 320, frameHeight: 180, bytesSent: n * 100 }],
+				['h', { type: 'outbound-rtp', kind: 'video', rid: 'h', active: true, frameWidth: 1280, frameHeight: 720, bytesSent: n * 400 }],
+				['source', { type: 'media-source', kind: 'video', width: 720, height: 720, framesPerSecond: 30 }],
+			])
+		} }
+		const model = { get: (k) => ({ peerId: 'peer123', nextcloudSessionId: 'sid', peer: { pc: received, substream: 2 } })[k] }
+		const local = { get: (k) => k === 'peer' ? { pc: sent } : undefined }
+		const el = document.createElement('div')
+		el.dataset.tileSessionId = 'sid'
+		el.getBoundingClientRect = () => ({ width: 320, height: 180 })
+		document.body.appendChild(el)
+		try {
+			start([model], local, { getSettings: () => ({ width: 1920, height: 1080, frameRate: 30 }) })
+			await vi.advanceTimersByTimeAsync(15500)
+			expect(calllog).toHaveBeenCalledWith('rtc_video', expect.objectContaining({ peer: 'peer12', w: 640, h: 360, fps: 24 }))
+			expect(calllog).toHaveBeenCalledWith('rtc_view', expect.objectContaining({ peer: 'peer12', req: 2, w: 320 * window.devicePixelRatio, h: 180 * window.devicePixelRatio }))
+			expect(calllog).toHaveBeenCalledWith('rtc_layer', expect.objectContaining({ rid: 'q', w: 320, h: 180, bytes: 100 }))
+			expect(calllog).toHaveBeenCalledWith('rtc_layer', expect.objectContaining({ rid: 'h', w: 1280, h: 720, bytes: 400 }))
+			expect(calllog).toHaveBeenCalledWith('rtc_source', { w: 720, h: 720, fps: 30 })
+			expect(calllog).toHaveBeenCalledWith('rtc_capture', { w: 1920, h: 1080, fps: 30 })
+			for (const [, fields] of calllog.mock.calls) {
+				expect(Object.keys(fields)).toHaveLength(Math.min(Object.keys(fields).length, 12))
+				for (const key of Object.keys(fields)) {
+					expect(key).toMatch(/^[a-z]{1,12}$/)
+				}
+			}
+		} finally {
+			el.remove()
+		}
+	})
 
 	it('measures each kind and caps all video only after sustained audio loss, then restores', async () => {
 		let n = 0

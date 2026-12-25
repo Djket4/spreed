@@ -285,7 +285,7 @@ export default {
 		},
 	},
 
-	emits: ['selectVideo', 'clickLocalVideo', 'tileSize'],
+	emits: ['selectVideo', 'clickLocalVideo', 'tileSize', 'tilePeers'],
 
 	setup(props) {
 		// Developer mode: If enabled it allows to debug the grid using dummy videos
@@ -540,6 +540,13 @@ export default {
 	},
 
 	watch: {
+		displayedVideos: {
+			immediate: true,
+			handler(videos) {
+				this.$emit('tilePeers', videos.map((model) => model.attributes?.peerId).filter(Boolean))
+			},
+		},
+
 		// ket4tec (NAS_CLOUD#375): высота плитки (CSS px) для выбора слоя simulcast в CallView
 		tileHeight: {
 			immediate: true,

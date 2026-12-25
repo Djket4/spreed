@@ -137,6 +137,7 @@
 					:sharedDatas="sharedDatas"
 					v-bind="$attrs"
 					@tileSize="k4OnTileSize"
+					@tilePeers="k4OnTilePeers"
 					@selectVideo="handleSelectVideo"
 					@clickLocalVideo="handleClickLocalVideo" />
 
@@ -246,11 +247,9 @@ const serverVersion = loadState('core', 'config', {}).version ?? '29.0.0.0'
 
 const isTouchDevice = () => window.matchMedia?.('(hover: none)').matches // ket4tec (NAS_CLOUD#153)
 
-// ket4tec (NAS_CLOUD#375): верхний слой simulcast в сетке, если плиток <= K4_GRID_HIGH_MAX (считая свою) и высота плитки
-// в физ. px больше K4_HIGH_MIN_PX. Для квадратного и широкого видео object-fit: cover в портретной
-// плитке масштабирует по высоте. Порог учитывает MEDIUM (540 по высоте) с запасом и гистерезисом 5 %.
-const K4_GRID_HIGH_MAX = 4
-const K4_HIGH_MIN_PX = 600
+// Размер плитки в физических пикселях с гистерезисом; защиту звука применяет модель.
+// При квадратном выходе FaceFrame 720 средний слой может быть 360 px.
+const K4_HIGH_MIN_PX = 400
 const K4_HYSTERESIS = 0.05
 
 export default {
@@ -369,6 +368,7 @@ export default {
 			debounceHandleMovement: () => {},
 			k4TileCssHeight: 0, // ket4tec (NAS_CLOUD#375): CSS-высота плитки сетки из VideosGrid
 			k4TileBig: false,
+			k4VisiblePeers: [],
 			k4TileDebounced: () => {},
 		}
 	},
@@ -681,7 +681,7 @@ export default {
 
 		callParticipantModels(models) {
 			this.updateDataFromCallParticipantModels(models)
-			// ket4tec (NAS_CLOUD#375): число участников меняет выбор слоя в сетке
+			// Пересчитать качество при изменении участников.
 			this.adjustSimulcastQuality()
 		},
 
@@ -1213,6 +1213,11 @@ export default {
 			this.k4DprMq?.addEventListener('change', this.k4DprFn)
 		},
 
+		k4OnTilePeers(peers) {
+			this.k4VisiblePeers = peers
+			this.adjustSimulcastQuality()
+		},
+
 		// ket4tec (NAS_CLOUD#375): высота плитки из VideosGrid; пересчёт слоя с дебаунсом и гистерезисом
 		k4OnTileSize(height) {
 			this.k4TileCssHeight = height
@@ -1240,11 +1245,9 @@ export default {
 			// Always use the high temporal layer, as a low frame rate can look
 			// bad specially with a low number of participants.
 			if (this.isGrid) {
-				// ket4tec (NAS_CLOUD#375): MEDIUM = 960x540 при камере 1080p. HIGH, если плиток <= K4_GRID_HIGH_MAX
-				// (считая свою; в записи её нет, как в VideosGrid) и высота плитки больше среднего слоя в физ. px
-				const tiles = this.callParticipantModels.length + (this.isRecording ? 0 : 1)
-				const big = tiles <= K4_GRID_HIGH_MAX && this.k4TileBig
-				callParticipantModel.setSimulcastVideoQuality(big ? SIMULCAST.HIGH : SIMULCAST.MEDIUM, SIMULCAST.HIGH)
+				// Число участников не определяет размер текущей страницы сетки.
+				const visible = this.k4VisiblePeers.includes(callParticipantModel.attributes.peerId)
+				callParticipantModel.setSimulcastVideoQuality(this.k4TileBig && visible ? SIMULCAST.HIGH : SIMULCAST.MEDIUM, SIMULCAST.HIGH)
 			} else if (this.sharedDatas[callParticipantModel.attributes.peerId]?.promoted
 				|| callParticipantModel === this.promotedParticipantModel // ket4tec (NAS_CLOUD#159): одна точка истины - кто показан крупно
 				|| this.selectedVideoPeerId === callParticipantModel.attributes.peerId

@@ -107,6 +107,53 @@ describe('FaceFrame: порог «мало кадров» от входа', () =
 	})
 })
 
+describe('FaceFrame: восстановление разрешения', () => {
+	test('после устойчивого восстановления повышает разрешение с ограничением частоты попыток', async () => {
+		setRates(30, 30)
+		start()
+		const d = ff._digital
+		d.eased = true
+		d.easeAt = performance.now()
+		await vi.advanceTimersByTimeAsync(2000)
+		expect([d.canvas.width, d.canvas.height]).toEqual([360, 360])
+		await vi.advanceTimersByTimeAsync(18000)
+		expect(d.eased).toBe(false)
+		await vi.advanceTimersByTimeAsync(1000)
+		expect([d.canvas.width, d.canvas.height]).toEqual([720, 720])
+		expect(calllog.mock.calls.some(([event]) => event === 'framing_recover')).toBe(true)
+		expect(calllog).toHaveBeenCalledWith('framing_geometry', expect.objectContaining({ srcw: 1920, srch: 1080, crop: 1080, outw: 360, outh: 360 }))
+	})
+	test('повторная попытка восстановления не раньше чем через минуту', async () => {
+		setRates(30, 30)
+		start()
+		const d = ff._digital
+		d.eased = true
+		d.easeAt = performance.now()
+		await vi.advanceTimersByTimeAsync(20000)
+		expect(d.eased).toBe(false)
+		d.eased = true
+		d.easeAt = performance.now()
+		await vi.advanceTimersByTimeAsync(30000)
+		expect(d.eased).toBe(true)
+		await vi.advanceTimersByTimeAsync(35000)
+		expect(d.eased).toBe(false)
+	})
+})
+
+test('при нулевой входной частоте не повышает разрешение', async () => {
+	setRates(30, 30)
+	start()
+	const d = ff._digital
+	d.input.getSettings = () => ({ frameRate: 30 })
+	d.eased = true
+	d.easeAt = performance.now()
+	// Измеряемый счётчик входных кадров не растёт, колбэки при этом могут продолжаться.
+	vproto.getVideoPlaybackQuality = () => ({ totalVideoFrames: 1 })
+	await vi.advanceTimersByTimeAsync(70000)
+	expect(d.eased).toBe(true)
+	expect(calllog.mock.calls.some(([event]) => event === 'framing_recover')).toBe(false)
+})
+
 describe('FaceFrame: processor при нехватке FPS', () => {
 	test('новые кадры сохраняют обрезку, слежение и выход; stop отменяет reader', async () => {
 		setRates(30, 10)

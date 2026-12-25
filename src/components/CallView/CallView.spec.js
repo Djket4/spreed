@@ -132,12 +132,13 @@ describe('CallView.vue', () => {
 		let seq = 0
 		const m = () => ({ attributes: { peerId: 'p' + (++seq) }, setSimulcastVideoQuality: vi.fn() })
 		const tileSize = async (height) => {
+			wrapper.findComponent({ name: 'VideosGrid' }).vm.$emit('tilePeers', callParticipantCollection.callParticipantModels.map((model) => model.attributes.peerId))
 			wrapper.findComponent({ name: 'VideosGrid' }).vm.$emit('tileSize', height)
 			await vi.advanceTimersByTimeAsync(300)
 		}
 		const spatials = (models) => models.map((model) => model.setSimulcastVideoQuality.mock.lastCall?.[0])
 
-		test('состав 3 -> 4 -> 5 -> 4 плитки (со своей) меняет слой у всех моделей', async () => {
+		test('крупные плитки остаются HIGH при пяти и более участниках', async () => {
 			const models = reactive([m(), m()]) // 2 удалённых + своя = 3 плитки
 			callParticipantCollection.callParticipantModels = models
 			wrapper = mountCallView()
@@ -145,16 +146,27 @@ describe('CallView.vue', () => {
 			expect(spatials(models)).toEqual([2, 2])
 
 			models.push(m()) // 4 плитки
+			await tileSize(700)
 			await flushPromises()
 			expect(spatials(models)).toEqual([2, 2, 2])
 
-			models.push(m()) // 5 плиток: все получают MEDIUM
+			models.push(m()) // 5 участников: размер плитки по-прежнему большой
+			await tileSize(700)
 			await flushPromises()
-			expect(spatials(models)).toEqual([1, 1, 1, 1])
+			expect(spatials(models)).toEqual([2, 2, 2, 2])
 
 			models.pop() // снова 4
 			await flushPromises()
 			expect(spatials(models)).toEqual([2, 2, 2])
+		})
+
+		test('за пределами текущей страницы HIGH не запрашивается', async () => {
+			const models = reactive([m(), m(), m(), m(), m()])
+			callParticipantCollection.callParticipantModels = models
+			wrapper = mountCallView()
+			await tileSize(700)
+			wrapper.findComponent({ name: 'VideosGrid' }).vm.$emit('tilePeers', models.slice(0, 2).map((model) => model.attributes.peerId))
+			expect(spatials(models)).toEqual([2, 2, 1, 1, 1])
 		})
 
 		test('в записи своей плитки нет: 4 удалённых = 4 плитки, HIGH', async () => {
@@ -169,17 +181,17 @@ describe('CallView.vue', () => {
 			const models = reactive([m()])
 			callParticipantCollection.callParticipantModels = models
 			wrapper = mountCallView()
-			await tileSize(400)
+			await tileSize(300)
 			expect(spatials(models)).toEqual([1])
 
-			await tileSize(620) // выше 600, но внутри гистерезиса (< 630)
+			await tileSize(410) // выше 400, но внутри гистерезиса (< 420)
 			expect(spatials(models)).toEqual([1])
-			await tileSize(700)
+			await tileSize(450) // достаточно для квадратного среднего слоя 360
 			expect(spatials(models)).toEqual([2])
 
-			await tileSize(580) // выше нижней границы 570: слой держится
+			await tileSize(390) // выше нижней границы 380: слой держится
 			expect(spatials(models)).toEqual([2])
-			await tileSize(540)
+			await tileSize(350)
 			expect(spatials(models)).toEqual([1])
 		})
 
@@ -194,7 +206,7 @@ describe('CallView.vue', () => {
 			const models = reactive([m()])
 			callParticipantCollection.callParticipantModels = models
 			wrapper = mountCallView()
-			await tileSize(400)
+			await tileSize(300)
 			expect(spatials(models)).toEqual([1])
 			const first = mqs.find((mq) => mq.query === '(resolution: 1dppx)')
 			expect(first.addEventListener).toHaveBeenCalledWith('change', expect.any(Function))

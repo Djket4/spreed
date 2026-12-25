@@ -62,6 +62,7 @@ describe('VideosGrid.vue: телефон', () => {
 		expect(wrapper.vm.gridStyle['--grid-gap']).toBe('12px')
 		expect(wrapper.vm.gridStyle.gridTemplateRows).toBe('repeat(2, 179px)')
 		expect(wrapper.emitted('tileSize').at(-1)).toEqual([179])
+		expect(wrapper.emitted('tilePeers').at(-1)[0]).toEqual(wrapper.vm.displayedVideos.map((model) => model.attributes.peerId))
 	})
 
 	// NAS_CLOUD#375: в портретной сетке высота плитки меняется при той же ширине.
