@@ -30,6 +30,7 @@ import {
 	removeAttendeeFromConversation,
 	removeCurrentUserFromConversation,
 	resendInvitations,
+	setGuestUserName,
 } from '../services/participantsService.js'
 import SessionStorage from '../services/SessionStorage.js'
 import { useActorStore } from '../stores/actor.ts'
@@ -49,6 +50,7 @@ vi.mock('../services/participantsService', () => ({
 	demoteFromModerator: vi.fn(),
 	removeAttendeeFromConversation: vi.fn(),
 	resendInvitations: vi.fn(),
+	setGuestUserName: vi.fn().mockResolvedValue(),
 	joinConversation: vi.fn(),
 	leaveConversation: vi.fn(),
 	fetchParticipants: vi.fn(),
@@ -1000,6 +1002,46 @@ describe('participantsStore', () => {
 					participant: participantData,
 				})
 			})
+		})
+
+		test('sends the saved guest name after join, including when the name form mounts later', async () => {
+			store = createStore(testStoreConfig)
+			guestNameStore.guestUserName = 'Saved guest'
+			participantData.participantType = PARTICIPANT.TYPE.GUEST
+			joinConversation.mockResolvedValue(generateOCSResponse({ payload: participantData }))
+			const order = []
+			const onJoined = () => order.push('joined')
+			EventBus.on('joined-conversation', onJoined)
+			setGuestUserName.mockImplementationOnce(() => {
+				order.push('name')
+				return Promise.resolve()
+			})
+			try {
+				await store.dispatch('joinConversation', { token: TOKEN })
+				await vi.waitFor(() => expect(setGuestUserName).toHaveBeenCalledWith(TOKEN, 'Saved guest'))
+				expect(order).toEqual(['joined', 'name'])
+				expect(guestNameStore.getGuestName(TOKEN, participantData.actorId)).toBe('Saved guest')
+			} finally {
+				EventBus.off('joined-conversation', onJoined)
+			}
+		})
+
+		test('a late response from another room cannot replace the current guest or send its name', async () => {
+			store = createStore(testStoreConfig)
+			guestNameStore.guestUserName = 'Saved guest'
+			const pendingOldJoin = Promise.withResolvers()
+			const oldGuest = { ...participantData, participantType: PARTICIPANT.TYPE.GUEST, actorId: 'old-guest', sessionId: 'old-session' }
+			const newGuest = { ...participantData, participantType: PARTICIPANT.TYPE.GUEST, actorId: 'new-guest', sessionId: 'new-session' }
+			joinConversation.mockReturnValueOnce(pendingOldJoin.promise)
+			joinConversation.mockResolvedValueOnce(generateOCSResponse({ payload: newGuest }))
+			const oldJoin = store.dispatch('joinConversation', { token: 'old-room' })
+			await store.dispatch('joinConversation', { token: TOKEN })
+			await vi.waitFor(() => expect(setGuestUserName).toHaveBeenCalledWith(TOKEN, 'Saved guest'))
+			pendingOldJoin.resolve(generateOCSResponse({ payload: oldGuest }))
+			await oldJoin
+			expect(actorStore.actorId).toBe('new-guest')
+			expect(actorStore.sessionId).toBe('new-session')
+			expect(setGuestUserName).not.toHaveBeenCalledWith('old-room', 'Saved guest')
 		})
 
 		test.each([{}, { rejoinFromSessionId: 'previous-session' }])('joins conversation with recovery context %j', async (recovery) => {

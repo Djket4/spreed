@@ -164,6 +164,15 @@ describe('VideoBottomBar.vue', () => {
 				expect(participantName.text()).toBe(PARTICIPANT_NAME)
 			})
 
+			test('keeps names visible in the ordinary grid while retaining stripe behavior', async () => {
+				componentProps.showVideoOverlay = false
+				componentProps.isGrid = true
+				const wrapper = mountVideoBottomBar(componentProps)
+				expect(wrapper.find('.participant-name').classes()).not.toContain('participant-name--hidden')
+				await wrapper.setProps({ isStripe: true })
+				expect(wrapper.find('.participant-name').classes()).toContain('participant-name--hidden')
+			})
+
 			test('name is not shown if all checks are falsy', () => {
 				componentProps.showVideoOverlay = false
 				const wrapper = mountVideoBottomBar(componentProps)

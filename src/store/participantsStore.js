@@ -966,6 +966,7 @@ const actions = {
 	 */
 	async joinConversation(context, request) {
 		const { token, rejoinFromSessionId } = request
+		const guestJoinVersion = useGuestNameStore().beginGuestJoin(token)
 		const forceJoin = SessionStorage.getItem('joined_conversation') === token
 		const actorStore = useActorStore()
 		const currentSessionId = actorStore.sessionId
@@ -983,6 +984,10 @@ const actions = {
 				return
 			}
 			const participant = response.data.ocs.data
+			if ((participant.participantType === PARTICIPANT.TYPE.GUEST || participant.participantType === PARTICIPANT.TYPE.GUEST_MODERATOR)
+				&& !useGuestNameStore().isCurrentGuestJoin(guestJoinVersion)) {
+				return
+			}
 			const { sessionId } = participant
 			const previousSessionId = pendingRejoin?.sessionId
 
@@ -1018,6 +1023,7 @@ const actions = {
 			}
 
 			SessionStorage.setItem('joined_conversation', token)
+			useGuestNameStore().joinedGuestConversation(token, guestJoinVersion)
 			EventBus.emit('joined-conversation', { token })
 			return response
 		} catch (error) {
@@ -1060,6 +1066,7 @@ const actions = {
 	 * @param {string} data.token - conversation token.
 	 */
 	async leaveConversation(context, { token }) {
+		useGuestNameStore().leaveGuestConversation(token)
 		const actorStore = useActorStore()
 		if (context.getters.isInCall(token)) {
 			await context.dispatch('leaveCall', {

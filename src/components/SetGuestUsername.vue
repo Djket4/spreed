@@ -11,14 +11,13 @@ import { t } from '@nextcloud/l10n'
 import { generateUrl } from '@nextcloud/router'
 import debounce from 'debounce'
 import escapeHtml from 'escape-html'
-import { computed, nextTick, onBeforeUnmount, ref, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, useTemplateRef } from 'vue'
 import NcButton from '@nextcloud/vue/components/NcButton'
 import NcTextField from '@nextcloud/vue/components/NcTextField'
 import IconAccountOutline from 'vue-material-design-icons/AccountOutline.vue'
 import IconDice from 'vue-material-design-icons/DiceMultipleOutline.vue'
 import IconPencilOutline from 'vue-material-design-icons/PencilOutline.vue'
 import { useGetToken } from '../composables/useGetToken.ts'
-import { EventBus } from '../services/EventBus.ts'
 import { useActorStore } from '../stores/actor.ts'
 import { useGuestNameStore } from '../stores/guestName.ts'
 import { funnyName } from '../utils/funnyName.js'
@@ -50,26 +49,10 @@ const displayNameLabel = computed(() => t('spreed', 'Display name: {name}', {
 }, { escape: false }))
 const debounceUpdateDisplayName = debounce(updateDisplayName, 10_000)
 
-watch(actorDisplayName, (newValue) => {
-	if (newValue && newValue !== guestUserName.value) {
-		guestUserName.value = newValue
-	}
-})
-
-/** Initially set displayName in store, if available from BrowserStorage */
-let delayUpdateDisplayName = false
+/** Show a saved name immediately, including when mounted before joining. */
 if (guestUserName.value && !actorStore.displayName) {
 	actorStore.setDisplayName(guestUserName.value)
-	delayUpdateDisplayName = true
 }
-
-/** Update guest displayName for other attendees */
-EventBus.once('joined-conversation', () => {
-	if (guestUserName.value && delayUpdateDisplayName) {
-		console.debug('Saving guest name from browser storage to the session')
-		updateDisplayName()
-	}
-})
 
 /** Update guest displayName from public event (e.g. `@nextcloud/auth`) */
 subscribe('user:info:changed', updateDisplayNameFromPublicEvent)
@@ -84,7 +67,7 @@ onBeforeUnmount(() => {
  * @param payload
  */
 function updateDisplayNameFromPublicEvent(payload: NextcloudUser) {
-	if (payload.displayName && payload.displayName !== guestUserName.value) {
+	if (payload.displayName && payload.displayName !== guestUserName.value && payload.displayName !== actorStore.displayName) {
 		guestUserName.value = payload.displayName
 		updateDisplayName()
 	}
@@ -92,6 +75,7 @@ function updateDisplayNameFromPublicEvent(payload: NextcloudUser) {
 
 /** Set guest username locally and send request to server to update for other attendees */
 function updateDisplayName() {
+	debounceUpdateDisplayName.clear()
 	if (!guestUserName.value) {
 		return
 	}

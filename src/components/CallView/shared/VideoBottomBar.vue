@@ -169,6 +169,16 @@ export default {
 			required: true,
 		},
 
+		isGrid: {
+			type: Boolean,
+			default: false,
+		},
+
+		isStripe: {
+			type: Boolean,
+			default: false,
+		},
+
 		// True if the bottom bar is used in the screen component
 		isScreen: {
 			type: Boolean,
@@ -276,7 +286,7 @@ export default {
 				return this.showVideoOverlay
 			}
 
-			return !this.model.attributes.videoAvailable || this.isRemoteVideoBlocked
+			return (this.isGrid && !this.isStripe) || !this.model.attributes.videoAvailable || this.isRemoteVideoBlocked
 				|| this.showVideoOverlay || this.isPromoted || this.isCurrentlyActive
 		},
 
