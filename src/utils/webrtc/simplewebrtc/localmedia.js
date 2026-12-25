@@ -6,7 +6,8 @@ import mockconsole from 'mockconsole'
  */
 import util from 'util'
 import WildEmitter from 'wildemitter'
-import { calllogScreen } from '../../calllog.js'
+import { isIOS } from '../../browserCheck.ts'
+import { calllog, calllogScreen } from '../../calllog.js'
 import BlackVideoEnforcer from '../../media/pipeline/BlackVideoEnforcer.js'
 import FaceFrame from '../../media/pipeline/FaceFrame.js'
 import MediaDevicesSource from '../../media/pipeline/MediaDevicesSource.js'
@@ -20,6 +21,7 @@ import { mediaDevicesManager } from '../index.js'
 // Only mediaDevicesManager is used, but it can not be assigned here due to not
 // being initialized yet.
 import getScreenMedia from './getscreenmedia.js'
+import OutgoingAudioRecovery from './OutgoingAudioRecovery.js'
 
 /**
  * @param {object} opts the options object.
@@ -295,6 +297,7 @@ LocalMedia.prototype.stop = function() {
 }
 
 LocalMedia.prototype.stopStream = function() {
+	this._audioRtpRecovery?.stop()
 	const stream = this._trackToStream.getStream()
 	const sentStream = this._trackToSentStream.getStream()
 
@@ -378,12 +381,53 @@ LocalMedia.prototype.allowAudio = function() {
 }
 
 LocalMedia.prototype.mute = function() {
+	this._audioRtpRecovery?.stop()
+	this._audioUnmuteGeneration = (this._audioUnmuteGeneration || 0) + 1
 	this._setAudioEnabled(false)
 	this.emit('audioOff')
 }
 
-LocalMedia.prototype.unmute = function() {
+LocalMedia.prototype.unmute = function(explicit = false) {
+	this._audioRtpRecovery?.stop()
+	const generation = this._audioUnmuteGeneration = (this._audioUnmuteGeneration || 0) + 1
 	this._setAudioEnabled(true)
+	this._mediaDevicesSource.recoverAudioAfterUnmute(() => this._audioUnmuteGeneration === generation && this._audioTrackEnabler.isEnabled())
+	if (explicit && isIOS) {
+		const getCandidate = () => {
+			if (!this._localMediaActive || this._audioUnmuteGeneration !== generation || !this._audioTrackEnabler.isEnabled()) {
+				return null
+			}
+			const sourceTrack = this._mediaDevicesSource.getOutputTrack('audio')
+			const deviceId = mediaDevicesManager.get('audioInputId')
+			if (!this._mediaDevicesSource.isAudioAllowed() || this._mediaDevicesSource._pendingAudioInputIdChangedCount
+				|| deviceId === null || deviceId === undefined || !sourceTrack || !sourceTrack.enabled
+				|| sourceTrack.muted || sourceTrack.readyState !== 'live') {
+				return null
+			}
+			const track = this._trackToSentStream.getStream()?.getAudioTracks()[0]
+			if (!track || !track.enabled || track.muted || track.readyState !== 'live') {
+				return null
+			}
+			const candidates = (this.peers || []).filter((peer) => !peer.closed && !peer.receiverOnly && peer.type === 'video')
+				.flatMap((peer) => {
+					const pc = peer.pc
+					if (!['connected', 'completed'].includes(pc.iceConnectionState) || (pc.connectionState && pc.connectionState !== 'connected') || pc.signalingState !== 'stable' || peer._pendingReplaceTracksQueue?.length || peer._processPendingReplaceTracksPromise) {
+						return []
+					}
+					return pc.getTransceivers().filter((transceiver) => transceiver.sender.track === track && ['sendonly', 'sendrecv'].includes(transceiver.currentDirection))
+						.map((transceiver) => ({ pc, sender: transceiver.sender, track, sourceTrack, deviceId }))
+				})
+			return candidates.length === 1 ? candidates[0] : null
+		}
+		const monitor = new OutgoingAudioRecovery(getCandidate, (valid) => {
+			const capture = this._mediaDevicesSource.recoverAudioAfterRtpStall(valid)
+			Promise.resolve(capture).then((replaced) => {
+				calllog('audio_rtp', { state: replaced ? 'capture_replaced' : 'capture_skipped' })
+			}).finally(() => monitor.stop())
+		}, (state) => calllog('audio_rtp', { state }))
+		this._audioRtpRecovery = monitor
+		monitor.start()
+	}
 	this.emit('audioOn')
 }
 

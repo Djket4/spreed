@@ -345,7 +345,7 @@ LocalMediaModel.prototype = {
 
 		BrowserStorage.removeItem('audioDisabled_' + this.get('token'))
 
-		this._webRtc.unmute()
+		this._webRtc.unmute(true)
 	},
 
 	disableAudio() {

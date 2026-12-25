@@ -341,6 +341,51 @@ export default class MediaDevicesSource extends TrackSource {
 		constraints.video.frameRate = 60
 	}
 
+	/**
+	 * Try once after an unmute when the iOS capture is visibly interrupted.
+	 *
+	 * @param {Function} isStillEnabled checks that the original unmute is still current
+	 */
+	recoverAudioAfterUnmute(isStillEnabled) {
+		return this._recoverAudio(isStillEnabled, true)
+	}
+
+	recoverAudioAfterRtpStall(isStillEnabled) {
+		return this._recoverAudio(isStillEnabled, false)
+	}
+
+	_recoverAudio(isStillEnabled, interruptedOnly) {
+		const track = this.getOutputTrack('audio')
+		const deviceId = mediaDevicesManager.get('audioInputId')
+		if (!isIOS || !this._active || !this._audioAllowed || (deviceId === null || deviceId === undefined)
+			|| this._pendingAudioInputIdChangedCount || this._unmuteAudioRecovery
+			|| (interruptedOnly && track && track.readyState !== 'ended' && !track.muted)) {
+			return
+		}
+		const generation = this._captureGeneration
+		this._unmuteAudioRecovery = true
+		return mediaDevicesManager.getUserMedia({ audio: true }, 'callchange', { preserveExistingTracks: true }).then((stream) => {
+			if (generation !== this._captureGeneration || !this._active || !this._audioAllowed
+				|| !isStillEnabled() || mediaDevicesManager.get('audioInputId') !== deviceId
+				|| this._pendingAudioInputIdChangedCount || this.getOutputTrack('audio') !== track
+				|| (interruptedOnly && track && track.readyState !== 'ended' && !track.muted)) {
+				stream.getTracks().forEach((item) => item.stop())
+				return
+			}
+			const replacement = stream.getAudioTracks()[0]
+			if (replacement) {
+				this._setOutputTrack('audio', replacement)
+				track?.stop()
+				return true
+			}
+			return false
+		}).catch(() => {
+			// Keep the existing capture when reacquisition fails.
+		}).finally(() => {
+			this._unmuteAudioRecovery = false
+		})
+	}
+
 	_handleVisibilityChanged() {
 		clearTimeout(this._foregroundAudioTimer)
 		if (document.visibilityState !== 'visible') {
