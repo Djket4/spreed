@@ -263,7 +263,7 @@ export default {
 				return t('spreed', 'You are not allowed to enable audio')
 			}
 
-			if (!this.isAudioAvailable) {
+			if (!this.isAudioAvailable && !this.model.getWebRtc?.()?.isDeskDeviceDeferred?.(PARTICIPANT.PERMISSIONS.PUBLISH_AUDIO)) {
 				return t('spreed', 'No audio. Click to select device')
 			}
 
@@ -279,7 +279,7 @@ export default {
 		},
 
 		audioButtonAriaLabel() {
-			if (!this.isAudioAvailable) {
+			if (!this.isAudioAvailable && !this.model.getWebRtc?.()?.isDeskDeviceDeferred?.(PARTICIPANT.PERMISSIONS.PUBLISH_AUDIO)) {
 				return t('spreed', 'No audio. Click to select device')
 			}
 
@@ -301,6 +301,12 @@ export default {
 	},
 
 	watch: {
+		audioStreamError(error) {
+			if (error) {
+				this.resumeAudioAfterChange = false
+			}
+		},
+
 		isAudioAvailable(newValue) {
 			if (newValue && this.resumeAudioAfterChange) {
 				// New track is available, resume audio
@@ -338,6 +344,10 @@ export default {
 		emit,
 
 		toggleAudio() {
+			if (this.isAudioAllowed && this.model.getWebRtc?.()?.requestDeskDevice?.(this.token, PARTICIPANT.PERMISSIONS.PUBLISH_AUDIO, this.conversation.permissions)) {
+				this.resumeAudioAfterChange = true
+				return
+			}
 			if (!this.isAudioAllowed || !this.isAudioAvailable) {
 				emit('talk:media-settings:show')
 				return

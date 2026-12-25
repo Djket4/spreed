@@ -24,6 +24,7 @@ import { CALL, CONVERSATION } from '../constants.ts'
 import { useActorStore } from '../stores/actor.ts'
 import { useSettingsStore } from '../stores/settings.ts'
 import { hasExternalCallService, isChannelConversation, isConversationPhoneRoom } from '../utils/conversation.ts'
+import { consumeDeskCall } from '../utils/deskCall.ts'
 
 const props = defineProps<{
 	token: string
@@ -79,7 +80,14 @@ watch(isInLobby, (isInLobby) => {
 
 onMounted(() => {
 	watchEffect(() => {
-		if (route.hash === '#direct-call') {
+		if (route.hash === '#desk-call') {
+			const token = route.params.token as string
+			const requested = consumeDeskCall(token, actorStore.userId)
+			router.replace({ hash: '' })
+			if (requested && token === props.token && !isInLobby.value && !isInCall.value) {
+				handleDirectCall(token, true)
+			}
+		} else if (route.hash === '#direct-call') {
 			handleDirectCall(route.params.token as string)
 			router.replace({ hash: '' })
 		} else if (route.hash === '#settings') {
@@ -97,12 +105,13 @@ onUnmounted(() => {
  * Check if the user should join the call directly or show MediaSettings
  *
  * @param routeToken token of conversation to join
+ * @param fromDesk Owner explicitly requested a muted entry from the Desk
  */
-function handleDirectCall(routeToken: string) {
+function handleDirectCall(routeToken: string, fromDesk = false) {
 	stopWatchingJoinedConversation()
 
 	const conversation = store.getters.conversation(routeToken)
-	if ([CONVERSATION.TYPE.CHANGELOG, CONVERSATION.TYPE.NOTE_TO_SELF].includes(conversation.type)
+	if (!conversation || [CONVERSATION.TYPE.CHANGELOG, CONVERSATION.TYPE.NOTE_TO_SELF].includes(conversation.type)
 		|| isChannelConversation(conversation)) {
 		// Do not allow calls in these conversations
 		return
@@ -117,7 +126,7 @@ function handleDirectCall(routeToken: string) {
 	|| conversation.recordingConsent === CALL.RECORDING_CONSENT.ENABLED
 
 	// Verify conditions for showing MediaSettings (required or user opted out)
-	if (showRecordingWarning || settingsStore.showMediaSettings || isConversationPhoneRoom(conversation)) {
+	if (showRecordingWarning || (!fromDesk && settingsStore.showMediaSettings) || isConversationPhoneRoom(conversation)) {
 		emit('talk:media-settings:show')
 		return
 	}
@@ -125,7 +134,7 @@ function handleDirectCall(routeToken: string) {
 	watchedJoinedConversationToken = routeToken
 	unwatchJoinedConversation = watchJoinedConversation(routeToken, () => {
 		stopWatchingJoinedConversation()
-		void joinCall(routeToken, { directCall: true })
+		void joinCall(routeToken, { directCall: true, withoutDevices: fromDesk })
 	})
 }
 </script>

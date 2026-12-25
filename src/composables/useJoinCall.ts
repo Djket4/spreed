@@ -56,6 +56,7 @@ export function useJoinCall() {
 	 * @param options.recordingConsent - whether to join the call with recording consent
 	 * @param options.shouldStartRecording - whether to start the recording together with the call (requires recording backend)
 	 * @param options.directCall - whether to join call with video off
+	 * @param options.withoutDevices - join without opening the microphone or camera
 	 * @param options.k4take - ket4tec: skip the move-call prompt
 	 */
 	async function joinCall(token: string, {
@@ -63,6 +64,7 @@ export function useJoinCall() {
 		recordingConsent = false,
 		shouldStartRecording = false,
 		directCall = false,
+		withoutDevices = false,
 		k4take = false, // ket4tec (NAS_CLOUD#113): уже спросили о переносе звонка
 	} = {}) {
 		const conversation = vuexStore.getters.conversation(token)
@@ -72,7 +74,7 @@ export function useJoinCall() {
 		}
 
 		// ket4tec (NAS_CLOUD#113): мой аккаунт уже в этом звонке в другой вкладке — спросить, а не входить второй раз
-		if (!k4take && await moveGate(token, () => joinCall(token, { silent, recordingConsent, shouldStartRecording, directCall, k4take: true }))) {
+		if (!k4take && await moveGate(token, () => joinCall(token, { silent, recordingConsent, shouldStartRecording, directCall, withoutDevices, k4take: true }))) {
 			return
 		}
 
@@ -80,10 +82,10 @@ export function useJoinCall() {
 
 		// Define flags to join with (just call / with audio / with video)
 		let flags = PARTICIPANT.CALL_FLAG.IN_CALL
-		if (conversation.permissions & PARTICIPANT.PERMISSIONS.PUBLISH_AUDIO) {
+		if (!withoutDevices && (conversation.permissions & PARTICIPANT.PERMISSIONS.PUBLISH_AUDIO)) {
 			flags |= PARTICIPANT.CALL_FLAG.WITH_AUDIO
 		}
-		if (conversation.permissions & PARTICIPANT.PERMISSIONS.PUBLISH_VIDEO && !isPhoneRoom) {
+		if (!withoutDevices && (conversation.permissions & PARTICIPANT.PERMISSIONS.PUBLISH_VIDEO) && !isPhoneRoom) {
 			flags |= PARTICIPANT.CALL_FLAG.WITH_VIDEO
 		}
 
@@ -92,11 +94,14 @@ export function useJoinCall() {
 		// Close navigation when joining the call
 		emit('toggle-navigation', { open: false })
 
-		const options: Partial<Record<'audioOn' | 'videoOn', boolean>> = {}
+		const options: Partial<Record<'audioOn' | 'videoOn' | 'withoutDevices', boolean>> = {}
+		if (withoutDevices) {
+			options.withoutDevices = true
+		}
 		if (!settingsStore.showMediaSettings || directCall) {
 			// Join calls with video off if device preview skipped or bypassed
 			options.videoOn = false
-			if (settingsStore.startWithoutMedia) {
+			if (withoutDevices || settingsStore.startWithoutMedia) {
 				// Option: 'Turn camera and microphone off by default'
 				options.audioOn = false
 			}

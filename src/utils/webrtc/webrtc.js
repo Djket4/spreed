@@ -788,7 +788,14 @@ export function initWebRtc(signaling, _callParticipantCollection, _localCallPart
 		webrtc.leaveCall()
 	})
 
-	webrtc.startMedia = function(token, flags) {
+	// A Desk entry starts with no capture. Initial permission announcements
+	// are not a request from the user to start either media device.
+	const publishing = PARTICIPANT.PERMISSIONS.PUBLISH_AUDIO | PARTICIPANT.PERMISSIONS.PUBLISH_VIDEO
+	let deferredDevices = 0
+	let deskEntry = false
+	webrtc.startMedia = function(token, flags, withoutDevices = false) {
+		deskEntry = withoutDevices
+		deferredDevices = withoutDevices ? publishing : 0
 		// If no flags are provided try to enable both audio and video.
 		// Otherwise, try to enable only that allowed by the flags.
 		const mediaConstraints = {
@@ -1240,8 +1247,30 @@ export function initWebRtc(signaling, _callParticipantCollection, _localCallPart
 			return
 		}
 
-		const hasPublishAudioPermissions = !!(currentParticipant.participantPermissions & PARTICIPANT.PERMISSIONS.PUBLISH_AUDIO)
-		const hasPublishVideoPermissions = !!(currentParticipant.participantPermissions & PARTICIPANT.PERMISSIONS.PUBLISH_VIDEO)
+		applyPublishPermissions(currentParticipant.participantPermissions)
+	}
+
+	webrtc.isDeskDeviceDeferred = (device) => !!(deferredDevices & device)
+
+	webrtc.requestDeskDevice = function(token, device, permissions) {
+		if (token !== webrtc.roomName || !(deferredDevices & device & permissions)) {
+			return false
+		}
+		deferredDevices &= ~device
+		applyPublishPermissions(permissions, true)
+		return true
+	}
+
+	/**
+	 * Apply server permissions, respecting the devices deferred on entry.
+	 *
+	 * @param {number} permissions Participant permissions
+	 * @param {boolean} fromDesk Explicit activation of a deferred device
+	 */
+	function applyPublishPermissions(permissions, fromDesk = false) {
+		const allowed = permissions & ~deferredDevices
+		const hasPublishAudioPermissions = !!(allowed & PARTICIPANT.PERMISSIONS.PUBLISH_AUDIO)
+		const hasPublishVideoPermissions = !!(allowed & PARTICIPANT.PERMISSIONS.PUBLISH_VIDEO)
 
 		if (webrtc.webrtc.isAudioAllowed() === hasPublishAudioPermissions
 			&& webrtc.webrtc.isVideoAllowed() === hasPublishVideoPermissions) {
@@ -1336,6 +1365,13 @@ export function initWebRtc(signaling, _callParticipantCollection, _localCallPart
 		// permissions there is no need to start the media nor reconnect.
 		if (!hasPublishAudioPermissions
 			&& !hasPublishVideoPermissions) {
+			return
+		}
+
+		// The existing localMediaStarted handler publishes to the MCU and
+		// reconciles call flags. Leaving here would race its pending PUT.
+		if (fromDesk && (signaling.hasFeature('mcu') || previousUsersInRoom.length === 0)) {
+			webrtc.startLocalVideo({ audio: hasPublishAudioPermissions, video: hasPublishVideoPermissions })
 			return
 		}
 
@@ -1818,7 +1854,9 @@ export function initWebRtc(signaling, _callParticipantCollection, _localCallPart
 
 		clearLocalStreamRequestedTimeoutAndHideNotification()
 
-		if (signaling.hasFeature('mcu')) {
+		// With nobody else present, wait for usersInRoom to publish the
+		// first Desk tracks together. No sender needs renegotiation yet.
+		if (signaling.hasFeature('mcu') && (!deskEntry || previousUsersInRoom.length > 0)) {
 			checkStartPublishOwnPeer(signaling)
 		}
 	})

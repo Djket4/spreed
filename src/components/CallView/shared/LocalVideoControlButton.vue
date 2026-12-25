@@ -180,7 +180,7 @@ export default {
 				return t('spreed', 'You are not allowed to enable video')
 			}
 
-			if (!this.isVideoAvailable) {
+			if (!this.isVideoAvailable && !this.model.getWebRtc?.()?.isDeskDeviceDeferred?.(PARTICIPANT.PERMISSIONS.PUBLISH_VIDEO)) {
 				return t('spreed', 'No video. Click to select device')
 			}
 
@@ -202,7 +202,7 @@ export default {
 		},
 
 		videoButtonAriaLabel() {
-			if (!this.isVideoAvailable) {
+			if (!this.isVideoAvailable && !this.model.getWebRtc?.()?.isDeskDeviceDeferred?.(PARTICIPANT.PERMISSIONS.PUBLISH_VIDEO)) {
 				return t('spreed', 'No video. Click to select device')
 			}
 
@@ -230,6 +230,12 @@ export default {
 	},
 
 	watch: {
+		videoStreamError(error) {
+			if (error) {
+				this.resumeVideoAfterChange = false
+			}
+		},
+
 		isVideoAvailable(newValue) {
 			if (newValue && this.resumeVideoAfterChange) {
 				// New track is available, resume video
@@ -267,6 +273,10 @@ export default {
 		emit,
 
 		toggleVideo() {
+			if (this.isVideoAllowed && this.model.getWebRtc?.()?.requestDeskDevice?.(this.token, PARTICIPANT.PERMISSIONS.PUBLISH_VIDEO, this.conversation.permissions)) {
+				this.resumeVideoAfterChange = true
+				return
+			}
 			// ket4tec NAS_CLOUD#172: камера не открылась или её нет — говорим об этом по нажатию, вместо шторки проверки
 			const err = this.model.attributes.localStreamRequestVideoError
 			if (this.isVideoAllowed && !this.isVideoAvailable && (err || !this.devices.some((d) => d.kind === 'videoinput'))) {
