@@ -334,7 +334,7 @@ async function signalingJoinCall(token, flags, silent, recordingConsent, silentF
 			webRtc.on('localMediaError', startCallOnceLocalMediaError)
 			webRtc.on('leftRoom', cancelPendingMediaStart)
 
-			webRtc.startMedia(token, flags)
+			webRtc.startMedia(token, flags, options.withoutDevices)
 		})
 	}
 }

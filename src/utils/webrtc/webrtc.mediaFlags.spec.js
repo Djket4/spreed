@@ -72,6 +72,37 @@ describe('call media flag reconciliation (NAS_CLOUD#808)', () => {
 	const leave = () => handlers.leaveCall.at(-1)('room', false)
 	const replace = (track) => mediaHandlers.localTrackReplaced[0](track)
 
+	it.each([16, 32])('defers Desk devices until explicitly requested, starting with permission %i', (device) => {
+		const rtc = mocks.instance
+		rtc.roomName = 'room'
+		rtc.joinCall = vi.fn()
+		rtc.startLocalVideo = vi.fn()
+		Object.assign(media, {
+			isAudioAllowed: () => false,
+			isVideoAllowed: () => false,
+			isLocalMediaActive: () => false,
+			allowAudio: vi.fn(),
+			allowVideo: vi.fn(),
+			disallowAudio: vi.fn(),
+			disallowVideo: vi.fn(),
+			mute: vi.fn(),
+			pauseVideo: vi.fn(),
+		})
+		rtc.startMedia('room', 1, true)
+		expect(rtc.joinCall).toHaveBeenCalledWith('room', { audio: false, video: false })
+		handlers.usersInRoom.at(-1)([{ sessionId: 'me', inCall: 1, participantPermissions: 48 }])
+		expect(rtc.requestDeskDevice('other', device, 48)).toBe(false)
+		expect(rtc.requestDeskDevice('room', device, 0)).toBe(false)
+		expect(rtc.startLocalVideo).not.toHaveBeenCalled()
+		expect(rtc.requestDeskDevice('room', device, 48)).toBe(true)
+		expect(rtc.startLocalVideo).toHaveBeenCalledWith({ audio: device === 16, video: device === 32 })
+		expect(rtc.requestDeskDevice('room', device, 48)).toBe(false)
+		expect(rtc.isDeskDeviceDeferred(48 ^ device)).toBe(true)
+		rtc.startMedia('other', 7)
+		expect(rtc.isDeskDeviceDeferred(48)).toBe(false)
+		expect(rtc.joinCall).toHaveBeenLastCalledWith('other', { audio: true, video: true })
+	})
+
 	it('joins as a listener without a capture stream', () => {
 		signal.flags = 1
 		media.localStreams = [null]
